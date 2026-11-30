@@ -1989,7 +1989,7 @@ async function renderCampRegistrations(campId) {
     <section class="toolbar"><h2>Neue Anmeldung</h2></section>
     ${available.length ? `<form id="registration-form" class="panel actions"><label for="participant-select">Teilnehmerprofil</label><select id="participant-select" name="participantId" required>
       <option value="">Bitte auswählen</option>${available.map((person) => `<option value="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}${person.isMember ? " · Mitglied" : ""}</option>`).join("")}
-      </select><button class="button primary" type="submit">Anmelden</button><button class="button" type="button" id="new-from-camp">Neue Person anlegen</button></form>` : `<div class="panel empty">Alle Personen im Pool sind bereits angemeldet oder der Teilnehmer-Pool ist leer.</div>`}
+      </select><button class="button primary" type="submit">Login</button><button class="button" type="button" id="new-from-camp">Neue Person anlegen</button></form>` : `<div class="panel empty">Alle Personen im Pool sind bereits angemeldet oder der Teilnehmer-Pool ist leer.</div>`}
     <section class="toolbar"><h2>Anmeldungen</h2>
       <a class="button" href="/api/camps/${campId}/registrations/export.csv" download>Teilnehmerliste als CSV exportieren</a></section>
     <section class="panel toolbar registration-list-controls" aria-label="Teilnehmerliste filtern und sortieren">
