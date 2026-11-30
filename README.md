@@ -1,4 +1,4 @@
-# Fußball-Camp-Planer
+# football-camp-manager
 
 Lokale Webanwendung zur Planung von Fußball-Feriencamps. Diese erste vertikale Ausbaustufe enthält sichere Anmeldung, rollenfähige Benutzerkonten, Camp-Stammdaten, Teilnehmerprofile, Camp-Anmeldungen mit historischen Gebührenwerten, Zahlungsstatus, Dashboard-Kennzahlen, öffentliche Camp-Karten und lokale Camp-Logo-Dateien. Der weitere fachliche Ausbau erfolgt auf dieser persistenten Grundlage.
 
