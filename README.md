@@ -36,7 +36,7 @@ Danach unter <http://localhost:3000> öffnen. Falls die Anwendung neu gestartet 
 
 ## Podman und Cockpit
 
-Die Anwendung läuft als einzelner Podman-Container; SQLite-Datenbank, Sitzungsschlüssel und Uploads liegen dauerhaft im benannten Volume `football-camp-manager-data`. Für den Betrieb sind Podman und ein Compose-Provider (`podman-compose` oder `docker-compose`) erforderlich.
+Die Anwendung läuft als einzelner Podman-Container; SQLite-Datenbank, Sitzungsschlüssel und Uploads liegen dauerhaft im benannten Volume `football-camp-manager-data`. Für den Betrieb sind Podman und ein Compose-Provider (`podman-compose` oder `docker-compose`) erforderlich. Der App-Container tritt dem bestehenden externen Podman-Netz `podman` bei, damit ein Cloudflare-Tunnel-Container im selben Netz ihn per Container-Alias erreichen kann. Das Netzwerk muss bereits existieren.
 
 1. Projekt auf den Podman-Host kopieren oder aus GitHub klonen und im Projektverzeichnis eine lokale Konfigurationsdatei anlegen:
 
@@ -80,7 +80,23 @@ Die Anwendung läuft als einzelner Podman-Container; SQLite-Datenbank, Sitzungss
    }
    ```
 
-Die Anwendung ist danach unter `http://<Podman-Host>:3000` erreichbar. In Cockpit unter `https://<Podman-Host>:9090/podman` lassen sich Container, Logs und Status verwalten; Build und Start erfolgen über `podman compose` im Projektverzeichnis. Beim Aktualisieren des Quellstands `podman compose up -d --build` erneut ausführen. Das Datenvolume bleibt dabei erhalten. Für Backups die Anwendung stoppen und das gesamte Volume sichern; Datenbankdatei und Uploads gehören zusammen.
+Die Anwendung ist danach lokal auf dem Podman-Host unter `http://127.0.0.1:3000` erreichbar. Der Port ist absichtlich nicht von anderen Rechnern erreichbar. In Cockpit unter `https://<Podman-Host>:9090/podman` lassen sich Container, Logs und Status verwalten; Build und Start erfolgen über `podman compose` im Projektverzeichnis. Beim Aktualisieren des Quellstands `podman compose up -d --build` erneut ausführen. Das Datenvolume bleibt dabei erhalten. Für Backups die Anwendung stoppen und das gesamte Volume sichern; Datenbankdatei und Uploads gehören zusammen.
+
+### Öffentlich erreichbar über den vorhandenen Cloudflare Tunnel
+
+Da WordPress bereits über Cloudflare unter `cms.wittenborg.qzz.io` erreichbar ist, kann der vorhandene Tunnel und dieselbe DNS-Zone verwendet werden.
+
+1. Auf dem Podman-Host prüfen, dass das gemeinsame Netzwerk existiert: `podman network exists podman`. Compose bindet den App-Container an dieses externe Netzwerk an; der bestehende Cloudflare-Connector muss ebenfalls darin hängen.
+2. Auf dem Podman-Host in `.env` `CAMPS_PUBLIC_URL=https://fussballcamp.wittenborg.qzz.io` setzen. SMTP-Werte dort nur eintragen, wenn E-Mails versendet werden sollen. Die Datei enthält Secrets und darf nicht in GitHub hochgeladen werden.
+3. Im **bestehenden** Tunnel unter **Zero Trust → Networks → Tunnels** eine weitere **Public Hostname / veröffentlichte Anwendung** hinzufügen:
+   - Subdomain: `fussballcamp`
+   - Domain: `wittenborg.qzz.io`
+   - Typ: `HTTP`
+   - Ziel / Service: `http://football-camp-manager:3000`
+4. Die passende DNS-Route für `fussballcamp.wittenborg.qzz.io` im Cloudflare-Tunnel/DNS-Bereich anlegen lassen bzw. prüfen. Bei einer **Public Hostname**-Route erstellt Cloudflare den DNS-Eintrag üblicherweise mit; dieselbe DNS-Verwaltung wie beim WordPress-Host verwenden.
+5. Neu bauen und starten: `podman compose up -d --build`. Die Webseite ist danach über `https://fussballcamp.wittenborg.qzz.io` erreichbar. Cockpit bleibt außerhalb des Tunnels und sollte zusätzlich per Firewall/VPN geschützt werden.
+
+Der Cloudflare-Tunnel stellt HTTPS für Besucher bereit; die Verbindung vom Connector zur App läuft direkt über das interne Podman-Netz. `CAMPS_PUBLIC_URL` muss exakt der öffentlichen HTTPS-Adresse entsprechen, damit Newsletter- und Bestätigungslinks richtig erstellt werden. Den Host-Port `3000` braucht der Tunnel nicht; er ist nur an `127.0.0.1` gebunden. **Cockpit auf Port 9090 niemals als Tunnelziel eintragen.**
 
 Container und Volume lassen sich gezielt mit `podman compose down` stoppen. Das benannte Datenvolume wird dadurch nicht gelöscht. `podman compose down -v` würde dagegen auch die Datenbank und Uploads löschen und sollte nur bei ausdrücklich gewünschtem Datenverlust verwendet werden.
 

@@ -13,10 +13,19 @@ services:
       PORT: "3000"
       CAMPS_DATA_DIR: /data
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - camps_data:/data:Z
+    networks:
+      podman:
+        aliases:
+          - football-camp-manager
 
 volumes:
   camps_data:
     name: football-camp-manager-data
+
+networks:
+  podman:
+    external: true
+    name: podman
