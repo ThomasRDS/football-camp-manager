@@ -657,10 +657,11 @@ async function renderRegistrationRequests(status = "pending") {
   }));
 }
 
+
 function renderLogin() {
   appRoot.innerHTML = `
     <section class="panel form-card">
-      <h1>Anmelden</h1>
+      <h1>Login</h1>
       <p class="muted">Melde dich mit deinem Vereinszugang an.</p>
       <form id="login-form">
         <div class="field"><label for="username">Benutzername</label><input id="username" name="username" autocomplete="username" required maxlength="80"></div>
