@@ -666,7 +666,7 @@ function renderLogin() {
       <form id="login-form">
         <div class="field"><label for="username">Benutzername</label><input id="username" name="username" autocomplete="username" required maxlength="80"></div>
         <div class="field" style="margin-top:.8rem"><label for="password">Passwort</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>
-        <div class="form-actions"><button class="button primary" type="submit">Anmelden</button></div>
+        <div class="form-actions"><button class="button primary" type="submit">Login</button></div>
       </form>
     </section>`;
   document.querySelector("#login-form").addEventListener("submit", async (event) => {
