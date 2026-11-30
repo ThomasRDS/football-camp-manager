@@ -13,7 +13,7 @@ services:
       PORT: "3000"
       CAMPS_DATA_DIR: /data
     ports:
-      - "127.0.0.1:3000:3000"
+      - "3000:3000"
     volumes:
       - camps_data:/data:Z
     networks:

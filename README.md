@@ -88,7 +88,7 @@ Die Anwendung läuft als einzelner Podman-Container; SQLite-Datenbank, Sitzungss
    }
    ```
 
-Die Anwendung ist danach lokal auf dem Podman-Host unter `http://127.0.0.1:3000` erreichbar. Der Port ist absichtlich nicht von anderen Rechnern erreichbar. In Cockpit unter `https://<Podman-Host>:9090/podman` lassen sich Container, Logs und Status verwalten; Build und Start erfolgen über `podman compose` im Projektverzeichnis. Beim Aktualisieren des Quellstands `podman compose up -d --build` erneut ausführen. Das Datenvolume bleibt dabei erhalten. Für Backups die Anwendung stoppen und das gesamte Volume sichern; Datenbankdatei und Uploads gehören zusammen.
+Die Anwendung ist nach dem Start unter `http://<Podman-Host>:3000` erreichbar. Der Port ist damit auch im LAN erreichbar; wenn das nicht gewünscht ist, den Zugriff auf Port 3000 per Host-Firewall begrenzen. In Cockpit unter `https://<Podman-Host>:9090/podman` lassen sich Container, Logs und Status verwalten; Build und Start erfolgen über `podman compose` im Projektverzeichnis. Beim Aktualisieren des Quellstands `podman compose up -d --build` erneut ausführen. Das Datenvolume bleibt dabei erhalten. Für Backups die Anwendung stoppen und das gesamte Volume sichern; Datenbankdatei und Uploads gehören zusammen.
 
 ### Öffentlich erreichbar über den vorhandenen Cloudflare Tunnel
 
@@ -100,11 +100,11 @@ Da WordPress bereits über Cloudflare unter `cms.wittenborg.qzz.io` erreichbar i
    - Subdomain: `fussballcamp`
    - Domain: `wittenborg.qzz.io`
    - Typ: `HTTP`
-   - Ziel / Service: `http://football-camp-manager:3000`
+   - Ziel / Service: `http://192.168.100.116:3000` (Host-IP des Podman-Servers; bei geänderter IP anpassen)
 4. Die passende DNS-Route für `fussballcamp.wittenborg.qzz.io` im Cloudflare-Tunnel/DNS-Bereich anlegen lassen bzw. prüfen. Bei einer **Public Hostname**-Route erstellt Cloudflare den DNS-Eintrag üblicherweise mit; dieselbe DNS-Verwaltung wie beim WordPress-Host verwenden.
 5. Änderungen am Container übernehmen: `cd /home/thomas/fussballcamp && podman compose up -d --build`. Die Webseite ist danach über `https://fussballcamp.wittenborg.qzz.io` erreichbar. Cockpit bleibt außerhalb des Tunnels und sollte zusätzlich per Firewall/VPN geschützt werden.
 
-Der Cloudflare-Tunnel stellt HTTPS für Besucher bereit; die Verbindung vom Connector zur App läuft direkt über das interne Podman-Netz. `CAMPS_PUBLIC_URL` muss exakt der öffentlichen HTTPS-Adresse entsprechen, damit Newsletter- und Bestätigungslinks richtig erstellt werden. Den Host-Port `3000` braucht der Tunnel nicht; er ist nur an `127.0.0.1` gebunden. **Cockpit auf Port 9090 niemals als Tunnelziel eintragen.**
+Der Cloudflare-Tunnel stellt HTTPS für Besucher bereit; der Connector erreicht die App über den veröffentlichten Host-Port 3000. `CAMPS_PUBLIC_URL` muss exakt der öffentlichen HTTPS-Adresse entsprechen, damit Newsletter- und Bestätigungslinks richtig erstellt werden. **Cockpit auf Port 9090 niemals als Tunnelziel eintragen.**
 
 Container und Volume lassen sich gezielt mit `podman compose down` stoppen. Das benannte Datenvolume wird dadurch nicht gelöscht. `podman compose down -v` würde dagegen auch die Datenbank und Uploads löschen und sollte nur bei ausdrücklich gewünschtem Datenverlust verwendet werden.
 
