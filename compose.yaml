@@ -16,16 +16,7 @@ services:
       - "3000:3000"
     volumes:
       - camps_data:/data:Z
-    networks:
-      podman:
-        aliases:
-          - football-camp-manager
 
 volumes:
   camps_data:
     name: football-camp-manager-data
-
-networks:
-  podman:
-    external: true
-    name: podman

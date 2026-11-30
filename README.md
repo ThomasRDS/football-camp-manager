@@ -52,10 +52,9 @@ Die Anwendung läuft als einzelner Podman-Container; SQLite-Datenbank, Sitzungss
    ```
 
 3. `.env` mit einem Editor bearbeiten und `CAMPS_PUBLIC_URL=https://fussballcamp.wittenborg.qzz.io` setzen. Deine vorhandenen SMTP-Werte können dort bleiben. `.env` ist lokal und wird nicht in Git übernommen.
-4. Das gemeinsame Podman-Netzwerk prüfen, dann bauen und starten:
+4. Container bauen und starten:
 
    ```sh
-   podman network exists podman
    podman compose up -d --build
    ```
 
@@ -94,7 +93,7 @@ Die Anwendung ist nach dem Start unter `http://<Podman-Host>:3000` erreichbar. D
 
 Da WordPress bereits über Cloudflare unter `cms.wittenborg.qzz.io` erreichbar ist, kann der vorhandene Tunnel und dieselbe DNS-Zone verwendet werden.
 
-1. Compose bindet den App-Container an das bereits geprüfte externe Netzwerk `podman` an; der bestehende Cloudflare-Connector muss ebenfalls darin hängen.
+1. Der Host-Port 3000 wird vom App-Container auf dem Podman-Host veröffentlicht. Dadurch muss der Cloudflare-Connector nicht im selben Podman-Netzwerk laufen.
 2. In `/home/thomas/fussballcamp/.env` muss `CAMPS_PUBLIC_URL=https://fussballcamp.wittenborg.qzz.io` gesetzt sein. Deine SMTP-Werte dürfen in dieser lokalen Datei verbleiben. Sie enthält Secrets und darf nicht in GitHub hochgeladen werden.
 3. Im **bestehenden** Tunnel unter **Zero Trust → Networks → Tunnels** eine weitere **Public Hostname / veröffentlichte Anwendung** hinzufügen:
    - Subdomain: `fussballcamp`
@@ -104,7 +103,7 @@ Da WordPress bereits über Cloudflare unter `cms.wittenborg.qzz.io` erreichbar i
 4. Die passende DNS-Route für `fussballcamp.wittenborg.qzz.io` im Cloudflare-Tunnel/DNS-Bereich anlegen lassen bzw. prüfen. Bei einer **Public Hostname**-Route erstellt Cloudflare den DNS-Eintrag üblicherweise mit; dieselbe DNS-Verwaltung wie beim WordPress-Host verwenden.
 5. Änderungen am Container übernehmen: `cd /home/thomas/fussballcamp && podman compose up -d --build`. Die Webseite ist danach über `https://fussballcamp.wittenborg.qzz.io` erreichbar. Cockpit bleibt außerhalb des Tunnels und sollte zusätzlich per Firewall/VPN geschützt werden.
 
-Der Cloudflare-Tunnel stellt HTTPS für Besucher bereit; der Connector erreicht die App über den veröffentlichten Host-Port 3000. `CAMPS_PUBLIC_URL` muss exakt der öffentlichen HTTPS-Adresse entsprechen, damit Newsletter- und Bestätigungslinks richtig erstellt werden. **Cockpit auf Port 9090 niemals als Tunnelziel eintragen.**
+Der Cloudflare-Tunnel stellt HTTPS für Besucher bereit; der Connector erreicht die App über die LAN-Adresse des Podman-Hosts und den veröffentlichten Port 3000. `CAMPS_PUBLIC_URL` muss exakt der öffentlichen HTTPS-Adresse entsprechen, damit Newsletter- und Bestätigungslinks richtig erstellt werden. **Cockpit auf Port 9090 niemals als Tunnelziel eintragen.**
 
 Container und Volume lassen sich gezielt mit `podman compose down` stoppen. Das benannte Datenvolume wird dadurch nicht gelöscht. `podman compose down -v` würde dagegen auch die Datenbank und Uploads löschen und sollte nur bei ausdrücklich gewünschtem Datenverlust verwendet werden.
 
