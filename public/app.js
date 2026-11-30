@@ -400,7 +400,7 @@ function setNav() {
   if (brand) brand.href = currentUser ? (activeCampId ? `#camp/${encodeURIComponent(activeCampId)}/overview` : "#dashboard") : "/";
   nav.innerHTML = currentUser
     ? `${activeCampId ? '<button type="button" id="nav-dashboard">Camp verlassen</button>' : '<button type="button" id="nav-dashboard">Dashboard</button><button type="button" id="nav-participants">Teilnehmer</button><button type="button" id="nav-registration-requests">Anfragen</button><button type="button" id="nav-standalone-tournaments">Turniere</button>'}${!activeCampId && currentUser.role === "admin" ? '<button type="button" id="nav-users">Benutzer</button><button type="button" id="nav-email">E-Mail & Newsletter</button>' : ""}<button type="button" id="nav-password">Passwort ändern</button><span class="nav-user">${escapeHtml(currentUser.username)}</span><button type="button" id="logout">Abmelden</button>`
-    : `<a href="#login" class="button">Anmelden</a>`;
+    : `<a href="#login" class="button">Login</a>`;
   document.querySelector("#nav-dashboard")?.addEventListener("click", () => navigateAppRoute("dashboard"));
   document.querySelector("#nav-participants")?.addEventListener("click", () => navigateAppRoute("participants"));
   document.querySelector("#nav-registration-requests")?.addEventListener("click", () => navigateAppRoute("requests"));
