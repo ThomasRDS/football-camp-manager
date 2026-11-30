@@ -17,6 +17,7 @@ async function main(): Promise<void> {
     fileStore: new LocalFileStore(path.join(dataDirectory, "uploads")),
     sessionSecret,
     publicUrl: process.env.CAMPS_PUBLIC_URL,
+    ...(process.env.CAMPS_TRUST_PROXY === "1" ? { trustProxy: 1 } : {}),
     registrationMailer: createSmtpRegistrationMailer(),
     production: process.env.NODE_ENV === "production"
   });

@@ -12,6 +12,7 @@ services:
       NODE_ENV: production
       PORT: "3000"
       CAMPS_DATA_DIR: /data
+      CAMPS_TRUST_PROXY: "1"
     ports:
       - "3000:3000"
     volumes:

@@ -113,6 +113,7 @@ Container und Volume lassen sich gezielt mit `podman compose down` stoppen. Das 
 |---|---|---|
 | `CAMPS_DATA_DIR` | `.data` | Lokales Verzeichnis für SQLite und Uploads |
 | `CAMPS_SESSION_SECRET` | automatisch lokal erzeugt | Optionales Geheimnis mit mindestens 32 Zeichen zur Signierung der Sitzungen |
+| `CAMPS_TRUST_PROXY` | nicht gesetzt | Auf `1` setzen, wenn genau ein vertrauenswürdiger Reverse Proxy (z. B. Cloudflare Tunnel) vor der App steht; nötig für sichere HTTPS-Sitzungscookies |
 | `PORT` | `3000` | HTTP-Port |
 | `NODE_ENV` | nicht gesetzt | Bei `production` werden Session-Cookies als `Secure` gesetzt |
 | `CAMPS_SMTP_HOST` | nicht gesetzt | SMTP-Server für Anmeldebestätigungen |
@@ -122,7 +123,7 @@ Container und Volume lassen sich gezielt mit `podman compose down` stoppen. Das 
 | `CAMPS_SMTP_FROM` | nicht gesetzt | Gültige Absenderadresse, z. B. `anmeldung@example.org` |
 | `CAMPS_PUBLIC_URL` | nicht gesetzt | Empfohlene kanonische HTTPS-Adresse der Anwendung für Newsletter-Bestätigungs- und Abmeldelinks |
 
-Beim ersten Start ohne `CAMPS_SESSION_SECRET` wird ein zufälliger Sitzungsschlüssel unter `CAMPS_DATA_DIR/session-secret` mit eingeschränkten Dateirechten angelegt und dauerhaft wiederverwendet. Das gesamte Datenverzeichnis einschließlich dieses Schlüssels muss privat und vor Zugriff durch andere Benutzer geschützt sein. Alternativ kann `CAMPS_SESSION_SECRET` explizit auf mindestens 32 Zeichen gesetzt werden. Bei einer Neuinstallation sollte der Schlüssel vor dem Start über die Prozessumgebung konfiguriert werden, wenn Zugangsdaten über verwaltete Deployment-Secrets vorgegeben sind.
+Beim ersten Start ohne `CAMPS_SESSION_SECRET` wird ein zufälliger Sitzungsschlüssel unter `CAMPS_DATA_DIR/session-secret` mit eingeschränkten Dateirechten angelegt und dauerhaft wiederverwendet. Das gesamte Datenverzeichnis einschließlich dieses Schlüssels muss privat und vor Zugriff durch andere Benutzer geschützt sein. Alternativ kann `CAMPS_SESSION_SECRET` explizit auf mindestens 32 Zeichen gesetzt werden. Bei einer Neuinstallation sollte der Schlüssel vor dem Start über die Prozessumgebung konfiguriert werden, wenn Zugangsdaten über verwaltete Deployment-Secrets vorgegeben sind. Wenn ein Reverse Proxy HTTPS am öffentlichen Eingang beendet und intern per HTTP zur App weiterleitet, muss `CAMPS_TRUST_PROXY=1` gesetzt sein, damit Express das weitergeleitete HTTPS erkennt und das sichere Sitzungscookie korrekt setzt. Compose aktiviert diese Einstellung für den beschriebenen einzelnen Cloudflare-Tunnel-Hop.
 
 Es gibt keine S3-Integration. Die lokale Ablage wird von der Anwendung direkt verwendet. In Produktion muss der Datenordner auf einem dauerhaft verfügbaren, zugriffsbeschränkten Datenträger liegen; der Webserver sollte zusätzlich hinter HTTPS betrieben werden.
 

@@ -88,6 +88,7 @@ interface AppOptions {
   fileStore: LocalFileStore;
   sessionSecret: string;
   publicUrl?: string;
+  trustProxy?: number;
   production?: boolean;
   registrationMailer?: RegistrationMailer;
 }
@@ -439,6 +440,7 @@ export function createApplication(options: AppOptions): express.Express {
   const registrationMailer = options.registrationMailer;
   const storage = createSqliteSessionStore(db);
 
+  if (options.trustProxy) app.set("trust proxy", options.trustProxy);
   app.disable("x-powered-by");
   app.use(helmet({
     contentSecurityPolicy: {

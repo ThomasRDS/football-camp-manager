@@ -94,6 +94,29 @@ test("login protects session and camp CRUD persists fees in integer cents", asyn
   assert.equal((await agent.get("/api/camps").expect(200)).body.camps.length, 0);
 });
 
+test("production sessions trust one reverse proxy for HTTPS cookies", async () => {
+  const proxyApp = createApplication({
+    db,
+    fileStore: new LocalFileStore(path.join(directory, "proxy-uploads")),
+    sessionSecret: "test-session-secret-at-least-32-characters-long",
+    production: true,
+    trustProxy: 1
+  });
+  const csrfResponse = await request(proxyApp).get("/api/csrf")
+    .set("X-Forwarded-Proto", "https").expect(200);
+  const loginResponse = await request(proxyApp).post("/api/auth/login")
+    .set("X-Forwarded-Proto", "https")
+    .send({ username: "admin", password: "strong-test-password" }).expect(200);
+  const setCookie = loginResponse.headers["set-cookie"] as string[];
+  assert.match(setCookie.join(";"), /camp\.sid=.*; Path=\/; Expires=.*; HttpOnly; Secure; SameSite=Lax/i);
+  const sessionCookie = setCookie[0].split(";")[0];
+  await request(proxyApp).get("/api/auth/me")
+    .set("X-Forwarded-Proto", "https")
+    .set("Cookie", sessionCookie)
+    .expect(200);
+  assert.ok(csrfResponse.body.token);
+});
+
 test("invalid dates, time windows, and CSRF tokens are rejected", async () => {
   await signIn();
   const camp = {
