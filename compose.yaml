@@ -1,0 +1,22 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: football-camp-manager:latest
+    container_name: football-camp-manager
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      CAMPS_DATA_DIR: /data
+    ports:
+      - "3000:3000"
+    volumes:
+      - camps_data:/data:Z
+
+volumes:
+  camps_data:
+    name: football-camp-manager-data

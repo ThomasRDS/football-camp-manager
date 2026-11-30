@@ -1,0 +1,3952 @@
+const appRoot = document.querySelector("#app");
+const nav = document.querySelector("#nav");
+const notice = document.querySelector("#notice");
+let csrfToken = "";
+let currentUser = null;
+let camps = [];
+let activeCampId = null;
+let gallerySlideshowTimer = null;
+
+function navigateAppRoute(route, replace = false) {
+  const hash = `#${route}`;
+  if (window.location.hash === hash) {
+    restoreAppRoute().catch((error) => showNotice(error.message, true));
+    return;
+  }
+  if (replace) {
+    window.history.replaceState(null, "", hash);
+    restoreAppRoute().catch((error) => showNotice(error.message, true));
+  } else {
+    window.location.hash = route;
+  }
+}
+
+async function restoreAppRoute() {
+  if (!currentUser) {
+    if (window.location.hash === "#login") renderLogin();
+    else await renderPublicHome();
+    return;
+  }
+
+  const route = window.location.hash.slice(1);
+  const campMatch = route.match(/^camp\/([^/]+)\/([a-z-]+)(?:\/([^/]+))?$/);
+  if (campMatch) {
+    const [, encodedCampId, page, detailId] = campMatch;
+    const campId = decodeURIComponent(encodedCampId);
+    const campPages = ["overview", "participants", "attendance", "schedule", "groups", "badges", "training", "gallery", "tournaments", "finances"];
+    if (camps.some((camp) => camp.id === campId) && campPages.includes(page)) {
+      activeCampId = campId;
+      sessionStorage.setItem("activeCampId", campId);
+      setNav();
+      await renderCampModule(campId, page, detailId ? decodeURIComponent(detailId) : null);
+      return;
+    }
+  }
+
+  activeCampId = null;
+  sessionStorage.removeItem("activeCampId");
+  setNav();
+  const standaloneMatch = route.match(/^tournaments(?:\/([^/]+))?$/);
+  if (standaloneMatch) {
+    await renderStandaloneTournaments(standaloneMatch[1] ? decodeURIComponent(standaloneMatch[1]) : null);
+  } else if (route === "participants") {
+    await renderParticipants();
+  } else if (route === "requests") {
+    await renderRegistrationRequests();
+  } else if (route === "users" && currentUser.role === "admin") {
+    await renderUsers();
+  } else if (route === "email" && currentUser.role === "admin") {
+    await renderEmailManagement();
+  } else if (route === "password") {
+    renderPasswordForm();
+  } else {
+    if (route !== "dashboard") window.history.replaceState(null, "", "#dashboard");
+    await renderDashboard();
+  }
+}
+
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+})[char]);
+const money = (value) => new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(value);
+const germanDateFormatter = new Intl.DateTimeFormat("de-DE", {
+  day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC"
+});
+const germanDateTimeFormatter = new Intl.DateTimeFormat("de-DE", {
+  day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
+  timeZone: "Europe/Berlin"
+});
+const date = (value) => {
+  const [year, month, day] = String(value).slice(0, 10).split("-").map(Number);
+  return year && month && day
+    ? germanDateFormatter.format(new Date(Date.UTC(year, month - 1, day)))
+    : String(value ?? "–");
+};
+const dateTime = (value) => {
+  if (!value) return "–";
+  const normalized = String(value).includes("T") ? String(value) : String(value).replace(" ", "T");
+  const timestamp = /(?:Z|[+-]\d{2}:\d{2})$/i.test(normalized) ? normalized : `${normalized}Z`;
+  const parsed = new Date(timestamp);
+  return Number.isNaN(parsed.getTime()) ? "–" : germanDateTimeFormatter.format(parsed);
+};
+const dateTimeLocal = (value) => {
+  if (!value) return "–";
+  const [day, time = ""] = String(value).split("T");
+  return time ? `${date(day)} · ${time.slice(0, 5)}` : dateTime(value);
+};
+const localDateValue = (value = new Date()) => {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit"
+  }).formatToParts(value);
+  const part = (type) => parts.find((entry) => entry.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+};
+
+function campDayOrStart(camp) {
+  const today = localDateValue();
+  return today >= camp.startsOn && today <= camp.endsOn ? today : camp.startsOn;
+}
+
+function drawKnockoutBracketConnections() {
+  for (const bracket of document.querySelectorAll(".knockout-bracket")) {
+    const svg = bracket.querySelector(".knockout-connectors");
+    if (!svg) continue;
+    const bounds = bracket.getBoundingClientRect();
+    const width = bracket.scrollWidth;
+    const height = bracket.scrollHeight;
+    svg.setAttribute("width", String(width));
+    svg.setAttribute("height", String(height));
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const paths = [];
+    const maxRound = Number(bracket.dataset.roundCount);
+    for (let round = 1; round < maxRound; round += 1) {
+      const sources = [...bracket.querySelectorAll(`.knockout-stage-node[data-round="${round}"]`)];
+      for (const source of sources) {
+        const sourceIndex = Number(source.dataset.slot);
+        const target = bracket.querySelector(`.knockout-stage-node[data-round="${round + 1}"][data-slot="${Math.floor(sourceIndex / 2)}"]`);
+        if (!target) continue;
+        const sourceBox = source.getBoundingClientRect();
+        const targetBox = target.getBoundingClientRect();
+        const x1 = sourceBox.right - bounds.left;
+        const y1 = sourceBox.top + sourceBox.height / 2 - bounds.top;
+        const x2 = targetBox.left - bounds.left;
+        const y2 = targetBox.top + targetBox.height / 2 - bounds.top;
+        const middle = x1 + (x2 - x1) / 2;
+        paths.push(`<path d="M ${x1} ${y1} H ${middle} V ${y2} H ${x2}"/>`);
+      }
+    }
+    svg.innerHTML = paths.join("");
+  }
+}
+
+window.addEventListener("resize", drawKnockoutBracketConnections);
+
+function knockoutRoundName(round, roundCount, firstRoundHasByes, bracket = "winners") {
+  if (bracket === "losers") return `Verliererrunde ${round}`;
+  if (bracket === "final") return round === 1 ? "Großes Finale" : "Rückspiel-Finale";
+  if (round === 1 && firstRoundHasByes) return "Auftaktrunde";
+  const matchesInRound = 2 ** (roundCount - round);
+  if (matchesInRound === 1) return "Finale";
+  if (matchesInRound === 2) return "Halbfinale";
+  if (matchesInRound === 4) return "Viertelfinale";
+  if (matchesInRound === 8) return "Achtelfinale";
+  if (matchesInRound === 16) return "Sechzehntelfinale";
+  return `Runde ${round}`;
+}
+
+function knockoutMatchCard(match, round, slot, venueCount, bracket) {
+  if (!match) {
+    return `<article class="knockout-placeholder knockout-stage-node" data-round="${round}" data-slot="${slot}">
+      <span class="muted">Spiel folgt</span></article>`;
+  }
+  return `<article class="knockout-match-card knockout-stage-node" data-match-id="${match.id}"
+      data-round="${round}" data-slot="${slot}" data-bracket="${bracket}">
+    <div class="knockout-match-heading"><strong>Spiel ${match.number}</strong><span>${match.scheduledAt ? `${dateTimeLocal(match.scheduledAt)} · ` : ""}Platz ${match.court}</span></div>
+    <div class="knockout-match-team"><span>${escapeHtml(match.homeTeam)}</span>
+      <input name="homeScore" type="number" min="0" max="99" value="${match.homeScore ?? ""}" aria-label="Tore ${escapeHtml(match.homeTeam)}"></div>
+    <div class="knockout-match-team"><span>${escapeHtml(match.awayTeam)}</span>
+      <input name="awayScore" type="number" min="0" max="99" value="${match.awayScore ?? ""}" aria-label="Tore ${escapeHtml(match.awayTeam)}"></div>
+    <div class="knockout-match-actions"><label>Platz <input name="court" type="number" min="1" max="${venueCount}" value="${match.court}" aria-label="Platz für Spiel ${match.number}"></label>
+      <button class="button save-tournament-match" type="button" data-id="${match.id}">Speichern</button></div>
+  </article>`;
+}
+
+function renderKnockoutBracket(tournament, bracket = "winners", roundCount = Math.ceil(Math.log2(tournament.teamCount))) {
+  const bracketSize = bracket === "winners" ? 2 ** roundCount : Math.max(2, 2 ** Math.ceil(Math.log2(tournament.teamCount)));
+  const matchesByRound = new Map();
+  for (const match of tournament.matches.filter((item) => item.bracket === bracket)) {
+    const roundMatches = matchesByRound.get(match.round) ?? [];
+    roundMatches.push(match);
+    matchesByRound.set(match.round, roundMatches);
+  }
+  const byesByRound = new Map();
+  for (const bye of tournament.byes.filter((item) => item.bracket === bracket)) {
+    const roundByes = byesByRound.get(bye.round) ?? [];
+    roundByes.push(bye);
+    byesByRound.set(bye.round, roundByes);
+  }
+  const openingByes = byesByRound.get(1) ?? [];
+  const stages = [];
+  for (let round = 1; round <= roundCount; round += 1) {
+    const roundByes = byesByRound.get(round) ?? [];
+    const roundMatches = matchesByRound.get(round) ?? [];
+    const items = [
+      ...roundByes.map((bye, slot) => `<article class="knockout-bye knockout-stage-node" data-round="${round}" data-slot="${slot}" data-bracket="${bracket}">
+          <span class="knockout-bye-label">Freilos · automatisch weiter</span><strong>${escapeHtml(bye.name)}</strong></article>`),
+      ...roundMatches.map((match, slot) => knockoutMatchCard(match, round, roundByes.length + slot, tournament.venueCount, bracket))
+    ];
+    const slotCount = bracket === "winners" ? bracketSize / (2 ** round) : Math.max(items.length, 1);
+    if (bracket !== "winners" && !items.length) {
+      items.push(`<article class="knockout-placeholder knockout-stage-node" data-round="${round}" data-slot="0" data-bracket="${bracket}">
+        <span class="muted">${bracket === "final" ? "Wird nach den beiden Bäumen erzeugt" : "Wird nach den vorherigen Spielen erzeugt"}</span></article>`);
+    }
+    if (bracket === "winners") {
+      while (items.length < slotCount) {
+        items.push(`<article class="knockout-placeholder knockout-stage-node" data-round="${round}" data-slot="${items.length}" data-bracket="${bracket}">
+          <span class="muted">Spiel folgt</span></article>`);
+      }
+    }
+    const nodes = items.map((content, slot) => {
+      const groupSize = bracket === "winners" ? 2 ** round : Math.max(1, Math.floor(bracketSize / slotCount));
+      const rowStart = bracket === "winners" ? slot * groupSize + 1 : Math.floor(slot * bracketSize / slotCount) + 1;
+      return `<div class="knockout-slot" style="grid-row:${rowStart} / span ${groupSize}">${content}</div>`;
+    }).join("");
+    const roundTitle = knockoutRoundName(round, roundCount, openingByes.length > 0, bracket);
+    stages.push(`<section class="knockout-stage" aria-label="${roundTitle}">
+      <h4>${roundTitle}</h4><div class="knockout-stage-grid">${nodes}</div></section>`);
+  }
+  return `<div class="knockout-bracket-scroll" aria-label="${bracket === "winners" ? "Siegerbaum" : bracket === "losers" ? "Verliererbaum" : "Finale"} mit horizontaler Navigation">
+    <div class="knockout-bracket" data-bracket="${bracket}" data-round-count="${roundCount}" style="--bracket-size:${bracketSize}">
+      <svg class="knockout-connectors" aria-hidden="true"></svg>${stages.join("")}
+    </div></div>`;
+}
+
+function renderDoubleEliminationBracket(tournament) {
+  const winnerRounds = Math.ceil(Math.log2(tournament.teamCount));
+  const loserRounds = Math.max(1, 2 * winnerRounds - 2);
+  const finalRounds = 2;
+  return `<div class="double-bracket-section"><h4>Siegerbaum</h4>
+      <p class="muted">Siege führen zur nächsten Runde; die Verlierer wechseln in den Verliererbaum.</p>
+      ${renderKnockoutBracket(tournament, "winners", winnerRounds)}</div>
+    <div class="double-bracket-section"><h4>Verliererbaum</h4>
+      <p class="muted">Nach der zweiten Niederlage scheidet ein Team aus. Freilose im Verliererbaum werden automatisch weitergeführt.</p>
+      ${renderKnockoutBracket(tournament, "losers", loserRounds)}</div>
+    <div class="double-bracket-section"><h4>Finale</h4>
+      <p class="muted">Gewinnt das Team aus dem Verliererbaum das erste Finale, wird ein Rückspiel-Finale angesetzt.</p>
+      ${renderKnockoutBracket(tournament, "final", finalRounds)}</div>`;
+}
+
+function tournamentSystemName(system) {
+  return ({ roundRobin: "Liga / Round-Robin", singleElimination: "Einfaches K.-o.",
+    doubleElimination: "Double-K.-o.", worldCup: "WM-Modus" })[system] ?? system;
+}
+
+function tournamentMatchPhaseName(bracket) {
+  return ({ groups: "Gruppenphase", winners: "Siegerbaum", losers: "Verliererbaum",
+    thirdPlace: "Spiel um Platz 3", final: "Finale" })[bracket] ?? "Liga";
+}
+
+function standaloneTeamNameMarkup(count, names = []) {
+  return Array.from({ length: count }, (_, index) => `<div class="field">
+    <label for="standalone-team-name-${index}">Mannschaft ${index + 1}</label>
+    <input id="standalone-team-name-${index}" name="teamNames" maxlength="80" required
+      value="${escapeHtml(names[index] || `Team ${index + 1}`)}"></div>`).join("");
+}
+
+function durationLabel(minutes) {
+  const hours = Math.floor(minutes / 60);
+  const remainder = minutes % 60;
+  return hours ? `${hours} Std. ${remainder} Min.` : `${remainder} Min.`;
+}
+
+function scheduleFields(tournament, prefix = "schedule") {
+  return `<div class="tournament-schedule-fields">
+    <div class="field"><label for="${prefix}-start-date">Turniertag</label><input id="${prefix}-start-date" name="startDate" type="date" required value="${escapeHtml(tournament.startDate)}"></div>
+    <div class="field"><label for="${prefix}-start-time">Startzeit</label><input id="${prefix}-start-time" name="startTime" type="time" required value="${escapeHtml(tournament.startTime)}"></div>
+    <div class="field"><label for="${prefix}-duration">Minuten je Partie</label><input id="${prefix}-duration" name="matchDurationMinutes" type="number" min="1" max="300" required value="${tournament.matchDurationMinutes}"></div>
+    <div class="field"><label for="${prefix}-break">Wechsel-/Pufferzeit je Feld</label><input id="${prefix}-break" name="breakMinutes" type="number" min="0" max="240" required value="${tournament.breakMinutes}"></div>
+    <div class="field"><label for="${prefix}-courts">Spielfelder gleichzeitig</label><input id="${prefix}-courts" name="venueCount" type="number" min="1" max="32" required value="${tournament.venueCount}"></div>
+  </div>`;
+}
+
+function renderTournamentScheduleEditor(tournament) {
+  return `<form class="panel tournament-schedule-form" id="tournament-schedule-form">
+    <div class="tournament-section-heading"><div><h3>Zeitplanung</h3>
+      <p class="muted">Geschätzt: <strong>${durationLabel(tournament.estimatedDurationMinutes)}</strong> bei optimaler Feldbelegung; mehrere Felder starten parallel.</p></div></div>
+    ${scheduleFields(tournament)}
+    <button class="button" type="submit">Zeitplanung speichern</button>
+  </form>`;
+}
+
+function renderMatchTable(matches, venueCount, includeGroup = false, readOnly = false, system = "") {
+  if (!matches.length) return `<p class="muted">Für diese Phase gibt es noch keine Spiele.</p>`;
+  const phaseHeading = system === "roundRobin" ? "Spieltag" : includeGroup ? "Gruppe" : "Runde";
+  return `<div class="table-wrap"><table><thead><tr><th>${phaseHeading}</th>
+    <th>Spiel / Start</th><th>Heim</th><th>Ergebnis</th><th>Gast</th><th>Feld</th><th></th></tr></thead><tbody>
+    ${matches.map((match) => `<tr data-match-id="${match.id}">
+      <td>${includeGroup ? `Gruppe ${String.fromCharCode(64 + match.groupNumber)}` : system === "roundRobin" ? `Spieltag ${match.round}` : match.round}</td>
+      <td>${match.number}${match.scheduledAt ? `<small class="schedule-time">${dateTimeLocal(match.scheduledAt)}</small>` : ""}</td>
+      <td>${escapeHtml(match.homeTeam)}</td>
+      <td>${readOnly ? `${match.homeScore ?? "–"} : ${match.awayScore ?? "–"}` : `<div class="actions"><input name="homeScore" type="number" min="0" max="99" value="${match.homeScore ?? ""}" aria-label="Tore ${escapeHtml(match.homeTeam)}">
+        <span>:</span><input name="awayScore" type="number" min="0" max="99" value="${match.awayScore ?? ""}" aria-label="Tore ${escapeHtml(match.awayTeam)}"></div>`}</td>
+      <td>${escapeHtml(match.awayTeam)}</td>
+      <td>${readOnly ? match.court : `<input name="court" type="number" min="1" max="${venueCount}" value="${match.court}" aria-label="Platz">`}</td>
+      <td>${readOnly ? "" : `<button class="button save-tournament-match" type="button" data-id="${match.id}">Speichern</button>`}</td>
+    </tr>`).join("")}</tbody></table></div>`;
+}
+
+function tournamentMatchPhase(system, match) {
+  if (system === "roundRobin") return `Spieltag ${match.round}`;
+  if (system === "worldCup" && match.bracket === "groups") {
+    return `Gruppe ${String.fromCharCode(64 + match.groupNumber)}`;
+  }
+  return tournamentMatchPhaseName(match.bracket);
+}
+
+function renderWorldCupGroups(tournament) {
+  const groupsComplete = tournament.matches.filter((match) => match.bracket === "groups").length > 0 &&
+    tournament.matches.filter((match) => match.bracket === "groups")
+      .every((match) => match.homeScore !== null && match.awayScore !== null);
+  const groupPanels = tournament.groups.map((group) => {
+    const qualified = new Set(tournament.knockoutTeamIds);
+    return `<section class="panel world-cup-group"><div class="tournament-section-heading"><div>
+      <h3>${escapeHtml(group.name)} · aktueller Tabellenstand</h3><p class="muted">Gruppenplatzierung nach Punkten, Tordifferenz und erzielten Toren.</p></div></div>
+      <div class="table-wrap"><table><thead><tr><th>Pl.</th><th>Team</th><th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Pkt.</th>
+        ${!tournament.knockoutStarted && groupsComplete ? "<th>Weiter</th>" : ""}</tr></thead><tbody>
+        ${group.standings.map((team, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(team.name)}</td><td>${team.played}</td>
+          <td>${team.wins}</td><td>${team.draws}</td><td>${team.losses}</td><td>${team.goalsFor}:${team.goalsAgainst}</td>
+          <td>${team.goalDifference}</td><td>${team.points}</td>
+          ${!tournament.knockoutStarted && groupsComplete ? `<td><label class="check-field"><input class="world-cup-qualifier" type="checkbox" value="${team.teamId}" ${index < tournament.qualifiersPerGroup ? "checked" : ""} aria-label="${escapeHtml(team.name)} für K.-o.-Phase auswählen"></label></td>` : ""}</tr>`).join("")}
+      </tbody></table></div>
+      </section>`;
+  }).join("");
+  const transition = !tournament.knockoutStarted && groupsComplete ? `<form class="panel world-cup-transition" id="start-worldcup-knockout">
+    <h3>Zur K.-o.-Phase wechseln</h3>
+    <p>Wähle die qualifizierten Teams über „Weiter“ in den Gruppentabellen. Die Auswahl darf je Gruppe variieren.
+      Nach dem Start sind Gruppenergebnisse und Gruppenaufstellungen gesperrt. Hier kannst du Spielzeit, Felder und Puffer
+      für den weiteren Ablauf anpassen.</p>
+    ${scheduleFields(tournament, "knockout-schedule")}
+    <label class="check-field"><input type="checkbox" name="thirdPlaceMatch" ${tournament.thirdPlaceMatch ? "checked" : ""}>
+      Spiel um Platz 3 austragen (mindestens vier qualifizierte Teams)</label>
+    <button class="button primary" type="submit">K.-o.-Phase vorbereiten</button>
+  </form>` : "";
+  return `<div class="world-cup-groups"><h3>Gruppenphase · ${tournament.groups.length} Gruppen</h3>
+    ${groupPanels || `<p class="muted">Die Gruppen werden mit dem Spielplan erzeugt.</p>`}
+    ${transition}
+    ${tournament.knockoutStarted ? `<section class="panel"><h3>K.-o.-Phase</h3>
+      ${renderKnockoutBracket(tournament, "winners", Math.ceil(Math.log2(tournament.knockoutTeamIds.length || 2)))}
+      ${tournament.matches.filter((match) => match.bracket === "thirdPlace").length
+        ? `<h4>Spiel um Platz 3</h4>${renderMatchTable(tournament.matches.filter((match) => match.bracket === "thirdPlace"), tournament.venueCount)}`
+        : ""}</section>` : ""}
+  </div>
+  ${tournament.matches.some((match) => match.bracket === "groups")
+    ? `<section class="panel"><h3>Gruppenspiele${tournament.knockoutStarted ? " · Ergebnisse gesperrt" : ""}</h3>
+      ${renderMatchTable(tournament.matches.filter((match) => match.bracket === "groups"), tournament.venueCount, true, tournament.knockoutStarted)}</section>`
+    : ""}`;
+}
+
+function renderFinalStandings(tournament) {
+  if (!tournament.complete) return "";
+  return `<section class="panel final-standings">
+    <div class="tournament-section-heading"><div><h3>Abschlusstabelle</h3>
+      <p class="muted">${tournament.winner ? `Turniersieger: ${escapeHtml(tournament.winner)}` : "Endplatzierungen"}</p></div>
+      <span class="pill">${tournament.finalStandings.length} Teams</span></div>
+    <div class="table-wrap"><table><thead><tr><th>Platz</th><th>Team</th><th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Pkt.</th></tr></thead><tbody>
+      ${tournament.finalStandings.map((row, index) => `<tr class="${index < 3 ? `final-place-${index + 1}` : ""}">
+        <td><strong>${row.rankLabel}</strong></td><td><strong>${escapeHtml(row.name)}</strong></td><td>${row.played}</td>
+        <td>${row.wins}</td><td>${row.draws}</td><td>${row.losses}</td><td>${row.goalsFor}:${row.goalsAgainst}</td>
+        <td>${row.goalDifference > 0 ? "+" : ""}${row.goalDifference}</td><td>${row.points}</td>
+      </tr>`).join("")}</tbody></table></div></section>`;
+}
+
+function renderCurrentLeagueStandings(tournament) {
+  if (tournament.system !== "roundRobin" || !tournament.matches.length) return "";
+  const rows = tournament.standings.map((row, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(row.name)}</td>
+    <td>${row.played}</td><td>${row.wins}</td><td>${row.draws}</td><td>${row.losses}</td>
+    <td>${row.goalsFor}:${row.goalsAgainst}</td><td>${row.goalDifference}</td><td>${row.points}</td></tr>`).join("");
+  return `<section class="panel current-standings">
+    <div class="tournament-section-heading"><div><h2>Aktuelle Ligatabelle</h2>
+      <p class="muted">Jedes Team spielt an jedem Spieltag höchstens einmal. Es gibt keine K.-o.-Runde.</p></div>
+      <span class="pill">${tournament.matches.filter((match) => match.homeScore !== null && match.awayScore !== null).length}/${tournament.matches.length} Spiele</span></div>
+    <div class="table-wrap"><table><thead><tr><th>Platz</th><th>Mannschaft</th><th>Sp</th><th>S</th><th>U</th><th>N</th>
+      <th>Tore</th><th>Diff.</th><th>Punkte</th></tr></thead><tbody>${rows}</tbody></table></div>
+  </section>`;
+}
+
+async function api(url, options = {}) {
+  const headers = { ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...options.headers };
+  if (options.method && options.method !== "GET" && csrfToken) headers["X-CSRF-Token"] = csrfToken;
+  const response = await fetch(url, { ...options, headers, cache: "no-store" });
+  if (response.status === 204) return null;
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    if (response.status === 404 && !data.error) {
+      throw new Error("Diese Funktion ist im laufenden Server noch nicht geladen. Bitte die App mit „npm start“ neu starten.");
+    }
+    throw new Error(data.error || "Die Anfrage ist fehlgeschlagen.");
+  }
+  return data;
+}
+
+function showNotice(message, error = false) {
+  notice.textContent = message;
+  notice.classList.toggle("error", error);
+  notice.classList.add("show");
+  window.setTimeout(() => notice.classList.remove("show"), 3500);
+}
+
+function setNav() {
+  const brand = document.querySelector(".brand");
+  if (brand) brand.href = currentUser ? (activeCampId ? `#camp/${encodeURIComponent(activeCampId)}/overview` : "#dashboard") : "/";
+  nav.innerHTML = currentUser
+    ? `${activeCampId ? '<button type="button" id="nav-dashboard">Camp verlassen</button>' : '<button type="button" id="nav-dashboard">Dashboard</button><button type="button" id="nav-participants">Teilnehmer</button><button type="button" id="nav-registration-requests">Anfragen</button><button type="button" id="nav-standalone-tournaments">Turniere</button>'}${!activeCampId && currentUser.role === "admin" ? '<button type="button" id="nav-users">Benutzer</button><button type="button" id="nav-email">E-Mail & Newsletter</button>' : ""}<button type="button" id="nav-password">Passwort ändern</button><span class="nav-user">${escapeHtml(currentUser.username)}</span><button type="button" id="logout">Abmelden</button>`
+    : `<a href="#login" class="button">Anmelden</a>`;
+  document.querySelector("#nav-dashboard")?.addEventListener("click", () => navigateAppRoute("dashboard"));
+  document.querySelector("#nav-participants")?.addEventListener("click", () => navigateAppRoute("participants"));
+  document.querySelector("#nav-registration-requests")?.addEventListener("click", () => navigateAppRoute("requests"));
+  document.querySelector("#nav-standalone-tournaments")?.addEventListener("click", () => navigateAppRoute("tournaments"));
+  document.querySelector("#nav-users")?.addEventListener("click", () => navigateAppRoute("users"));
+  document.querySelector("#nav-email")?.addEventListener("click", () => navigateAppRoute("email"));
+  document.querySelector("#nav-password")?.addEventListener("click", renderPasswordForm);
+  document.querySelector("#logout")?.addEventListener("click", logout);
+}
+
+async function loadSession() {
+  const csrf = await api("/api/csrf");
+  csrfToken = csrf.token;
+  try {
+    const result = await api("/api/auth/me");
+    currentUser = result.user;
+  } catch (error) {
+    if (!String(error.message).includes("Anmeldung erforderlich")) throw error;
+  }
+  if (currentUser) {
+    const result = await api("/api/camps");
+    camps = result.camps;
+    const savedCampId = sessionStorage.getItem("activeCampId");
+    if (!window.location.hash) {
+      const initialRoute = savedCampId && camps.some((camp) => camp.id === savedCampId)
+        ? `camp/${encodeURIComponent(savedCampId)}/overview`
+        : "dashboard";
+      window.history.replaceState(null, "", `#${initialRoute}`);
+    }
+    await restoreAppRoute();
+  } else {
+    setNav();
+    if (window.location.hash === "#login") renderLogin();
+    else await renderPublicHome();
+  }
+}
+
+async function renderPublicHome() {
+  const [result, publicTournamentResult, registrationInfo] = await Promise.all([
+    api("/api/public/camps"),
+    api("/api/public/tournaments"),
+    api("/api/public/registration-camps")
+  ]);
+  const publicTournaments = publicTournamentResult.tournaments;
+  const registrationCampIds = new Set(registrationInfo.camps.map((camp) => camp.id));
+  appRoot.innerHTML = `
+    <section class="page-heading"><div><h1>Fußball-Feriencamps</h1><p class="muted">Planung und Organisation an einem Ort.</p></div></section>
+    <section id="login-area" class="panel form-card" hidden></section>
+    <section class="public-list"><h2>Öffentliche Camps</h2>
+      ${result.camps.length ? `<div class="grid">${result.camps.map((camp) => `
+        <article class="card">
+          ${camp.logo_url ? `<img src="${escapeHtml(camp.logo_url)}" alt="" width="100" height="70" style="object-fit:contain">` : ""}
+          <h2>${escapeHtml(camp.title)}</h2>
+          <p>${date(camp.starts_on)} – ${date(camp.ends_on)}</p>
+          <p>${escapeHtml(camp.location)}</p>
+          <div class="actions">
+            <a class="button" href="/?gallery=${encodeURIComponent(camp.id)}">Camp-Galerie ansehen</a>
+            ${registrationCampIds.has(camp.id) ? `<a class="button primary public-registration-link" href="#public-registration" data-camp-id="${camp.id}">Für dieses Camp anmelden</a>` : ""}
+          </div>
+        </article>`).join("")}</div>` : `<div class="empty">Aktuell sind keine Camps öffentlich freigegeben.</div>`}
+    </section>
+    <section class="public-list"><h2>Öffentliche Turniere</h2>
+      ${publicTournaments.length ? `<div class="grid">${publicTournaments.map((tournament) => `
+        <article class="card"><h3>${escapeHtml(tournament.name)}</h3>
+          <p>${date(tournament.startDate)} · ${escapeHtml(tournament.startTime)}${tournament.location ? ` · ${escapeHtml(tournament.location)}` : ""}</p>
+          <a class="button primary" href="/turnier/${encodeURIComponent(tournament.token)}">Spielplan und Ergebnisse</a>
+        </article>`).join("")}</div>` : `<div class="empty">Aktuell sind keine Turniere öffentlich freigegeben.</div>`}
+    </section>
+    <section class="panel public-registration" id="public-registration"><h2>Camp-Anmeldung</h2>
+        <p class="muted">Sende eine unverbindliche Anfrage. Deine Anmeldung ist erst nach Prüfung und Bestätigung durch das Camp-Team verbindlich.</p>
+        ${registrationInfo.available && registrationInfo.camps.length ? `<button type="button" class="button primary public-registration-toggle" id="public-registration-toggle" aria-expanded="false" aria-controls="public-registration-content">Jetzt für ein Camp anmelden</button>
+        <div id="public-registration-content" hidden><form id="public-registration-form">
+          <div class="form-grid">
+            <div class="field full"><label for="request-camp">Bevorstehendes Camp</label><select id="request-camp" name="campId" required>
+              <option value="">Bitte Camp auswählen</option>${registrationInfo.camps.map((camp) => `<option value="${camp.id}">${escapeHtml(camp.title)} · ${date(camp.startsOn)}–${date(camp.endsOn)} · ${escapeHtml(camp.location)}</option>`).join("")}
+            </select></div>
+            <div class="field"><label for="request-child-first-name">Vorname des Kindes</label><input id="request-child-first-name" name="childFirstName" maxlength="80" autocomplete="given-name" required></div>
+            <div class="field"><label for="request-child-last-name">Nachname des Kindes</label><input id="request-child-last-name" name="childLastName" maxlength="80" autocomplete="family-name" required></div>
+            <div class="field"><label for="request-birth-date">Geburtsdatum</label><input id="request-birth-date" name="childBirthDate" type="date" required></div>
+            <div class="field"><label for="request-guardian-name">Name Sorgeberechtigte/r</label><input id="request-guardian-name" name="guardianName" maxlength="120" autocomplete="name" required></div>
+            <div class="field"><label for="request-guardian-email">E-Mail für Bestätigungen</label><input id="request-guardian-email" name="guardianEmail" type="email" maxlength="254" autocomplete="email" required></div>
+            <div class="field"><label for="request-guardian-phone">Telefon Sorgeberechtigte/r</label><input id="request-guardian-phone" name="guardianPhone" maxlength="40" autocomplete="tel" required></div>
+            <div class="field full"><label for="request-address">Adresse</label><input id="request-address" name="address" maxlength="250" autocomplete="street-address" required></div>
+            <label class="check-field field full"><input id="request-emergency-same" type="checkbox" checked>
+              Notfalltelefon ist identisch mit der Telefonnummer des/der Sorgeberechtigten</label>
+            <div class="field" id="request-emergency-field" hidden><label for="request-emergency-phone">Abweichendes Notfalltelefon</label><input id="request-emergency-phone" name="emergencyPhone" maxlength="40" autocomplete="tel" disabled></div>
+            <div class="field"><label for="request-shirt-size">Trikotgröße</label><select id="request-shirt-size" name="shirtSize" required>
+              <option value="">Bitte auswählen</option>${["140", "152", "164", "S", "M", "L"].map((size) => `<option value="${size}">${size}</option>`).join("")}
+            </select></div>
+            <div class="field"><label for="request-position">Lieblingsposition</label><input id="request-position" name="position" maxlength="80" required></div>
+            <div class="field"><label for="request-allergies">Allergien / Unverträglichkeiten</label><textarea id="request-allergies" name="allergies" maxlength="2000"></textarea></div>
+            <div class="field"><label for="request-food-notes">Essenshinweise</label><textarea id="request-food-notes" name="foodNotes" maxlength="2000"></textarea></div>
+            <div class="field full"><label for="request-notes">Weitere Hinweise</label><textarea id="request-notes" name="notes" maxlength="5000" required></textarea></div>
+            <label class="check-field field full"><input type="checkbox" name="emailConsent" required>
+              Ich bin einverstanden, dass meine Angaben einschließlich Allergien und Notfallkontakt in den Bestätigungsmails an die angegebene E-Mail-Adresse übermittelt werden.</label>
+          </div>
+          <p class="muted">Du erhältst eine Eingangsbestätigung. Nach Prüfung durch das Camp-Team folgt eine Teilnahmebestätigung oder Rückmeldung. Allergie- und Notfallangaben können besonders sensible Informationen enthalten.</p>
+          <div class="form-actions"><button class="button primary" type="submit">Anfrage senden</button></div>
+        </form></div>` : `<p class="empty">${registrationInfo.available ? "Derzeit sind keine Camps für Online-Anfragen freigeschaltet." : "Das Anmeldeportal ist noch nicht für den E-Mail-Versand konfiguriert. Bitte wende dich direkt an den Camp-Veranstalter."}</p>`}
+    </section>
+    <section class="panel public-registration" id="newsletter-subscription"><h2>Neuigkeiten per E-Mail</h2>
+      <p class="muted">Abonniere unseren Newsletter mit Neuigkeiten. Das Abo wird erst nach Bestätigung per E-Mail aktiv und kann jederzeit über den Abmeldelink beendet werden.</p>
+      <form id="newsletter-subscription-form"><div class="form-grid">
+        <div class="field full"><label for="newsletter-email">E-Mail-Adresse</label>
+          <input id="newsletter-email" name="email" type="email" maxlength="254" autocomplete="email" required ${registrationInfo.available ? "" : "disabled"}></div>
+        <label class="check-field field full"><input type="checkbox" name="consent" required ${registrationInfo.available ? "" : "disabled"}>
+          Ich möchte den Newsletter erhalten. Meine Einwilligung kann ich jederzeit widerrufen.</label>
+      </div><div class="form-actions"><button class="button primary" type="submit" ${registrationInfo.available ? "" : "disabled"}>Newsletter abonnieren</button></div></form>
+      ${registrationInfo.available ? "" : `<p class="muted">Der E-Mail-Versand ist derzeit nicht verfügbar.</p>`}
+    </section>`;
+  document.querySelector('a[href="#login"]')?.addEventListener("click", (event) => {
+    event.preventDefault();
+    renderLogin();
+  });
+  const registrationContent = document.querySelector("#public-registration-content");
+  const registrationToggle = document.querySelector("#public-registration-toggle");
+  const toggleRegistrationForm = (campId = "") => {
+    if (!registrationContent || !registrationToggle) return;
+    registrationContent.hidden = false;
+    registrationToggle.setAttribute("aria-expanded", "true");
+    registrationToggle.textContent = "Anmeldeformular schließen";
+    const campSelect = document.querySelector("#request-camp");
+    if (campSelect && campId) campSelect.value = campId;
+    registrationContent.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (!campId) campSelect?.focus({ preventScroll: true });
+  };
+  registrationToggle?.addEventListener("click", () => {
+    if (registrationContent.hidden) toggleRegistrationForm();
+    else {
+      registrationContent.hidden = true;
+      registrationToggle.setAttribute("aria-expanded", "false");
+      registrationToggle.textContent = "Jetzt für ein Camp anmelden";
+    }
+  });
+  document.querySelectorAll(".public-registration-link").forEach((link) => link.addEventListener("click", (event) => {
+    event.preventDefault();
+    toggleRegistrationForm(link.dataset.campId);
+  }));
+  const emergencySame = document.querySelector("#request-emergency-same");
+  const emergencyField = document.querySelector("#request-emergency-field");
+  const emergencyPhone = document.querySelector("#request-emergency-phone");
+  emergencySame?.addEventListener("change", () => {
+    const same = emergencySame.checked;
+    emergencyField.hidden = same;
+    emergencyPhone.disabled = same;
+    emergencyPhone.required = !same;
+    if (same) emergencyPhone.value = "";
+  });
+  document.querySelector("#public-registration-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const body = Object.fromEntries(form.entries());
+    body.emailConsent = form.has("emailConsent");
+    body.emergencyPhone = form.has("emergencyPhone") ? form.get("emergencyPhone") : body.guardianPhone;
+    try {
+      const result = await api("/api/public/registration-requests", {
+        method: "POST", body: JSON.stringify(body)
+      });
+      showNotice(result.message, !result.confirmationSent);
+      await renderPublicHome();
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelector("#newsletter-subscription-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      const result = await api("/api/public/newsletter/subscribe", {
+        method: "POST",
+        body: JSON.stringify({ email: form.get("email"), consent: form.has("consent") })
+      });
+      event.currentTarget.reset();
+      showNotice(result.message);
+    } catch (error) { showNotice(error.message, true); }
+  });
+}
+
+async function renderRegistrationRequests(status = "pending") {
+  const { requests } = await api(`/api/registration-requests?status=${encodeURIComponent(status)}`);
+  const statusLabels = { pending: "Offen", approved: "Freigegeben", rejected: "Abgelehnt" };
+  const emailStatus = (value) => value === "sent" ? "Versendet"
+    : value === "failed" ? "Versand fehlgeschlagen"
+      : value === "processing" ? "Wird versendet"
+        : value === "queued" ? "Wartet auf Versand" : "Noch nicht versendet";
+  appRoot.innerHTML = `
+    <section class="page-heading"><div><h1>Camp-Anfragen</h1>
+      <p class="muted">Prüfe Anträge, verknüpfe sie mit einem passenden Teilnehmerprofil oder lege ein neues Profil an.</p></div>
+      <label class="field"><span>Status</span><select id="registration-request-filter">
+        ${[["pending", "Offen"], ["all", "Alle"], ["approved", "Freigegeben"], ["rejected", "Abgelehnt"]]
+          .map(([value, label]) => `<option value="${value}" ${status === value ? "selected" : ""}>${label}</option>`).join("")}
+      </select></label></section>
+    ${requests.length ? requests.map((item) => `<article class="panel registration-request" data-request-id="${item.id}">
+      <div class="toolbar"><div><h2>${escapeHtml(item.childLastName)}, ${escapeHtml(item.childFirstName)}</h2>
+        <p class="muted">${escapeHtml(item.campTitle)} · ${date(item.campStartsOn)}–${date(item.campEndsOn)} · eingegangen ${dateTime(item.submittedAt)}</p></div>
+        <span class="pill">${statusLabels[item.status] ?? escapeHtml(item.status)}</span></div>
+      <div class="registration-request-details">
+        <p><strong>Geburtsdatum:</strong> ${date(item.childBirthDate)}</p>
+        <p><strong>Sorgeberechtigte/r:</strong> ${escapeHtml(item.guardianName)} · ${escapeHtml(item.guardianEmail)} · ${escapeHtml(item.guardianPhone || "Kein Telefon angegeben")}</p>
+        <p><strong>Adresse:</strong> ${escapeHtml(item.address || "Keine Angabe")}</p>
+        <p><strong>Notfalltelefon:</strong> ${escapeHtml(item.emergencyPhone || "Keine Angabe")}</p>
+        <p><strong>Trikotgröße:</strong> ${escapeHtml(item.shirtSize || "Keine Angabe")} · <strong>Lieblingsposition:</strong> ${escapeHtml(item.position || "Keine Angabe")}</p>
+        <p><strong>Allergien:</strong> ${escapeHtml(item.allergies || "Keine Angabe")}</p>
+        <p><strong>Essenshinweise:</strong> ${escapeHtml(item.foodNotes || "Keine Angabe")}</p>
+        <p><strong>Weitere Hinweise:</strong> ${escapeHtml(item.notes || "Keine Angabe")}</p>
+        <p class="muted">Eingangsbestätigung: ${emailStatus(item.receiptEmailStatus)}
+          ${item.decisionEmailStatus ? ` · Entscheidungs-E-Mail: ${emailStatus(item.decisionEmailStatus)}` : ""}</p>
+      </div>
+      ${item.status === "pending" ? `<div class="registration-request-review">
+        <label class="field"><span>Passendes Teilnehmerprofil (Name, Vorname und Geburtsdatum müssen übereinstimmen)</span>
+          <select class="registration-request-participant" aria-label="Passendes Teilnehmerprofil auswählen">
+            <option value="" selected disabled>Bitte Zuordnung auswählen</option>
+            <option value="new">Neues Teilnehmerprofil anlegen</option>
+            ${item.possibleMatches.map((person) => `<option value="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)} · ${date(person.birthDate)}${person.email ? ` · ${escapeHtml(person.email)}` : ""}</option>`).join("")}
+          </select></label>
+        <div class="actions"><button class="button primary registration-request-decision" data-decision="approve">Teilnahme freigeben</button>
+          <button class="button danger registration-request-decision" data-decision="reject">Anfrage ablehnen</button></div>
+      </div>${item.receiptEmailStatus !== "sent" ? `<div class="actions"><button class="button retry-registration-email" data-email-type="receipt">Eingangsbestätigung erneut senden</button></div>` : ""}` : `<div class="actions">
+        ${item.receiptEmailStatus !== "sent" ? `<button class="button retry-registration-email" data-email-type="receipt">Eingangsbestätigung erneut senden</button>` : ""}
+        ${item.decisionEmailStatus && item.decisionEmailStatus !== "sent" ? `<button class="button retry-registration-email" data-email-type="${item.status}">Entscheidungs-E-Mail erneut senden</button>` : ""}
+      </div>`}
+    </article>`).join("") : `<div class="panel empty">${status === "pending" ? "Es liegen keine offenen Camp-Anfragen vor." : "Keine Anfragen für diesen Filter gefunden."}</div>`}`;
+  document.querySelector("#registration-request-filter").addEventListener("change", (event) => {
+    renderRegistrationRequests(event.currentTarget.value).catch((error) => showNotice(error.message, true));
+  });
+  document.querySelectorAll(".registration-request-decision").forEach((button) => button.addEventListener("click", async () => {
+    const panel = button.closest(".registration-request");
+    const decision = button.dataset.decision;
+    if (decision === "approve" && !window.confirm("Diese Anfrage freigeben und damit das Kind verbindlich zum Camp anmelden?")) return;
+    if (decision === "reject" && !window.confirm("Diese Camp-Anfrage wirklich ablehnen?")) return;
+    const body = { decision };
+    if (decision === "approve") {
+      const selectedParticipantId = panel.querySelector(".registration-request-participant").value;
+      if (!selectedParticipantId) {
+        showNotice("Bitte ein bestehendes Profil auswählen oder ausdrücklich ein neues Profil anlegen.", true);
+        return;
+      }
+      body.participantId = selectedParticipantId === "new" ? null : selectedParticipantId;
+    }
+    try {
+      const result = await api(`/api/registration-requests/${panel.dataset.requestId}/decision`, {
+        method: "POST", body: JSON.stringify(body)
+      });
+      showNotice(result.message, !result.confirmationSent);
+      await renderRegistrationRequests(status);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  document.querySelectorAll(".retry-registration-email").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await api(`/api/registration-requests/${button.closest(".registration-request").dataset.requestId}/retry-email`, {
+        method: "POST", body: JSON.stringify({ emailType: button.dataset.emailType })
+      });
+      showNotice("E-Mail erfolgreich versendet.");
+      await renderRegistrationRequests(status);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+}
+
+function renderLogin() {
+  appRoot.innerHTML = `
+    <section class="panel form-card">
+      <h1>Anmelden</h1>
+      <p class="muted">Melde dich mit deinem Vereinszugang an.</p>
+      <form id="login-form">
+        <div class="field"><label for="username">Benutzername</label><input id="username" name="username" autocomplete="username" required maxlength="80"></div>
+        <div class="field" style="margin-top:.8rem"><label for="password">Passwort</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>
+        <div class="form-actions"><button class="button primary" type="submit">Anmelden</button></div>
+      </form>
+    </section>`;
+  document.querySelector("#login-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      const result = await api("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ username: form.get("username"), password: form.get("password") })
+      });
+      currentUser = result.user;
+      csrfToken = result.csrfToken;
+      navigateAppRoute("dashboard", true);
+    } catch (error) { showNotice(error.message, true); }
+  });
+}
+
+async function renderPublicGallery(campId, uploadToken = "") {
+  nav.hidden = true;
+  if (gallerySlideshowTimer) window.clearInterval(gallerySlideshowTimer);
+  gallerySlideshowTimer = null;
+  const endpoint = uploadToken
+    ? `/api/public/camps/${encodeURIComponent(campId)}/gallery/upload?token=${encodeURIComponent(uploadToken)}`
+    : `/api/public/camps/${encodeURIComponent(campId)}/gallery`;
+  const { camp, images } = await api(endpoint, uploadToken ? {
+    headers: { "X-Camp-Upload-Token": uploadToken }
+  } : {});
+  appRoot.innerHTML = `
+    <section class="page-heading"><div><h1>${escapeHtml(camp.title)} · Galerie</h1>
+      <p class="muted">Öffentlich freigegebene Camp-Bilder.</p></div><a class="button" href="/">Zur Camp-Übersicht</a></section>
+    ${images.length ? `<section class="panel gallery-presentation">
+      <div class="gallery-feature"><img id="public-gallery-current" src="${escapeHtml(images[0].imageUrl)}" alt="${escapeHtml(images[0].title)}"></div>
+      <div class="gallery-presentation-info"><strong id="public-gallery-title">${escapeHtml(images[0].title)}</strong>
+        <span id="public-gallery-counter">1 / ${images.length}</span></div>
+      <div class="actions gallery-controls">
+        <button class="button" type="button" id="gallery-previous">Zurück</button>
+        <button class="button primary" type="button" id="gallery-play">Diashow starten</button>
+        <button class="button" type="button" id="gallery-next">Weiter</button>
+        <label class="check-field"><input id="gallery-random" type="checkbox"> Zufallsmodus</label>
+        <label for="gallery-interval">Intervall (Sek.)</label>
+        <input id="gallery-interval" type="number" min="1" max="30" value="5">
+      </div>
+    </section><div class="gallery-thumbnails">${images.map((image, index) => `<button type="button" class="gallery-thumb" data-index="${index}" aria-label="Bild ${index + 1}: ${escapeHtml(image.title)}">
+      <img src="${escapeHtml(image.imageUrl)}" alt=""><span>${escapeHtml(image.title)}</span></button>`).join("")}</div>`
+      : `<div class="panel empty">Es wurden noch keine Bilder für diese öffentliche Galerie freigegeben.</div>`}
+    ${uploadToken ? `<section class="panel public-gallery-upload"><h2>Bild zum Camp beitragen</h2>
+      <p class="muted">Hochgeladene Bilder werden erst nach Freigabe durch die Camp-Verwaltung öffentlich angezeigt.</p>
+      <form id="public-gallery-upload-form"><div class="form-grid">
+        <div class="field"><label for="public-gallery-title-input">Bildtitel (optional)</label><input id="public-gallery-title-input" name="title" maxlength="120"></div>
+        <div class="field"><label for="public-gallery-file">Bild (JPEG, PNG oder GIF; max. 8 MB)</label><input id="public-gallery-file" name="image" type="file" accept="image/jpeg,image/png,image/gif" required></div>
+      </div><div class="form-actions"><button class="button primary" type="submit">Bild hochladen</button></div></form>
+      <p id="public-gallery-upload-result" class="muted" role="status"></p></section>` : ""}`;
+  if (images.length) {
+    let currentIndex = 0;
+    const show = (index) => {
+      currentIndex = (index + images.length) % images.length;
+      const image = images[currentIndex];
+      document.querySelector("#public-gallery-current").src = image.imageUrl;
+      document.querySelector("#public-gallery-current").alt = image.title;
+      document.querySelector("#public-gallery-title").textContent = image.title;
+      document.querySelector("#public-gallery-counter").textContent = `${currentIndex + 1} / ${images.length}`;
+    };
+    const next = () => {
+      const random = document.querySelector("#gallery-random").checked && images.length > 1;
+      show(random ? (currentIndex + 1 + Math.floor(Math.random() * (images.length - 1))) % images.length : currentIndex + 1);
+    };
+    document.querySelector("#gallery-previous").addEventListener("click", () => show(currentIndex - 1));
+    document.querySelector("#gallery-next").addEventListener("click", next);
+    document.querySelector("#gallery-play").addEventListener("click", (event) => {
+      if (gallerySlideshowTimer) {
+        window.clearInterval(gallerySlideshowTimer);
+        gallerySlideshowTimer = null;
+        event.currentTarget.textContent = "Diashow starten";
+      } else {
+        const seconds = Number(document.querySelector("#gallery-interval").value);
+        if (!Number.isInteger(seconds) || seconds < 1 || seconds > 30) {
+          showNotice("Das Diashow-Intervall muss zwischen 1 und 30 Sekunden liegen.", true);
+          return;
+        }
+        gallerySlideshowTimer = window.setInterval(next, seconds * 1000);
+        event.currentTarget.textContent = "Diashow pausieren";
+      }
+    });
+    document.querySelectorAll(".gallery-thumb").forEach((button) => button.addEventListener("click", () => show(Number(button.dataset.index))));
+  }
+  document.querySelector("#public-gallery-upload-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const file = new FormData(form).get("image");
+    if (!(file instanceof File) || !file.size) {
+      showNotice("Bitte eine Bilddatei auswählen.", true);
+      return;
+    }
+    try {
+      const csrf = await api("/api/csrf");
+      csrfToken = csrf.token;
+      const body = new FormData();
+      body.append("image", file);
+      body.append("title", new FormData(form).get("title").toString());
+      const result = await api(`/api/public/camps/${encodeURIComponent(campId)}/gallery`, {
+        method: "POST",
+        body,
+        headers: { "X-Camp-Upload-Token": uploadToken }
+      });
+      document.querySelector("#public-gallery-upload-result").textContent = result.message;
+      form.reset();
+    } catch (error) {
+      showNotice(error.message, true);
+    }
+  });
+}
+
+async function renderDashboard() {
+  const [stats, campResult] = await Promise.all([api("/api/dashboard"), api("/api/camps")]);
+  camps = campResult.camps;
+  appRoot.innerHTML = `
+    <section class="page-heading"><div><h1>Dashboard</h1><p class="muted">Übersicht deiner Camp-Verwaltung.</p></div>
+      <button class="button primary" id="new-camp">Camp anlegen</button></section>
+    <section class="grid" aria-label="Kennzahlen">
+      <article class="card"><div class="muted">Camps gesamt</div><div class="metric">${stats.campCount}</div></article>
+      <article class="card"><div class="muted">Personen im Teilnehmer-Pool</div><div class="metric">${stats.participantCount}</div></article>
+      <button type="button" class="card dashboard-request-card ${stats.pendingRegistrationRequestCount ? "has-pending-requests" : ""}" id="dashboard-open-requests" aria-label="${stats.pendingRegistrationRequestCount} offene Camp-Anfragen prüfen">
+        <span class="muted">Offene Camp-Anfragen</span><span class="metric">${stats.pendingRegistrationRequestCount}</span>
+        <span class="dashboard-request-action">${stats.pendingRegistrationRequestCount ? "Jetzt prüfen →" : "Anfragen ansehen →"}</span>
+      </button>
+    </section>
+    <section class="toolbar"><h2>Camps</h2><button class="button" id="refresh">Aktualisieren</button></section>
+    ${camps.length ? `<div class="table-wrap"><table><thead><tr><th>Camp</th><th>Zeitraum</th><th>Ort</th><th>Gebühren</th><th>Öffentlich</th><th>Camp-Bereich</th></tr></thead>
+      <tbody>${camps.map((camp) => `<tr>
+        <td><div class="camp-title">${camp.logoUrl ? `<img src="${escapeHtml(camp.logoUrl)}" alt="">` : ""}${escapeHtml(camp.title)}</div></td>
+        <td>${date(camp.startsOn)} – ${date(camp.endsOn)}</td>
+        <td>${escapeHtml(camp.location)}</td>
+        <td>${money(camp.memberFee)} / ${money(camp.nonMemberFee)}</td>
+        <td>${camp.isPublic ? '<span class="pill">Ja</span>' : "Nein"}</td>
+        <td><button class="button primary open-camp" data-id="${camp.id}">Camp öffnen <span aria-hidden="true">→</span></button></td>
+      </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine Camps angelegt. Lege das erste Camp an.</div>`}`;
+  document.querySelector("#new-camp").addEventListener("click", () => renderCampForm());
+  document.querySelector("#refresh").addEventListener("click", renderDashboard);
+  document.querySelector("#dashboard-open-requests").addEventListener("click", () => navigateAppRoute("requests"));
+  document.querySelectorAll(".open-camp").forEach((button) => button.addEventListener("click", () => openCamp(button.dataset.id)));
+}
+
+function openCamp(campId) {
+  if (!camps.some((camp) => camp.id === campId)) return;
+  navigateAppRoute(`camp/${encodeURIComponent(campId)}/overview`);
+}
+
+async function renderPublicTournament(token) {
+  const { tournament } = await api(`/api/public/tournaments/${encodeURIComponent(token)}`);
+  const standingTable = (rows, rankKey = null) => `<div class="table-wrap"><table class="public-standing-table"><thead><tr>
+    ${rankKey ? "<th>Platz</th>" : ""}<th>Team</th><th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Pkt.</th>
+    </tr></thead><tbody>${rows.map((row, index) => `<tr>
+      ${rankKey ? `<td><strong>${escapeHtml(row[rankKey] ?? String(index + 1))}</strong></td>` : ""}
+      <td>${escapeHtml(row.name)}</td><td>${row.played}</td><td>${row.wins}</td><td>${row.draws}</td><td>${row.losses}</td>
+      <td>${row.goalsFor}:${row.goalsAgainst}</td><td>${row.goalDifference > 0 ? "+" : ""}${row.goalDifference}</td><td>${row.points}</td>
+      </tr>`).join("")}</tbody></table></div>`;
+
+  const matchGroups = new Map();
+  const addMatchGroup = (key, title, match) => {
+    const group = matchGroups.get(key) ?? { title, matches: [] };
+    group.matches.push(match);
+    matchGroups.set(key, group);
+  };
+  if (tournament.system === "roundRobin") {
+    for (const match of tournament.matches) {
+      addMatchGroup(`day-${match.round}`, `Spieltag ${match.round}`, match);
+    }
+  } else if (tournament.system === "worldCup") {
+    const groupName = new Map(tournament.groups.map((group) => [group.groupNumber, group.name]));
+    for (const match of tournament.matches.filter((item) => item.bracket === "groups")) {
+      const name = groupName.get(match.groupNumber) ?? `Gruppe ${match.groupNumber}`;
+      addMatchGroup(`group-${match.groupNumber}-${match.round}`, `${name} · Spieltag ${match.round}`, match);
+    }
+  }
+  const knockout = tournament.system === "roundRobin"
+    ? []
+    : tournament.matches.filter((match) => match.bracket !== "groups");
+  if (knockout.length) {
+    const bracketRounds = new Map();
+    for (const match of knockout) {
+      const key = `${match.bracket}-${match.round}`;
+      const roundMatches = bracketRounds.get(key) ?? [];
+      roundMatches.push(match);
+      bracketRounds.set(key, roundMatches);
+    }
+    const bracketOrder = { winners: 0, losers: 1, final: 2, thirdPlace: 3 };
+    for (const [key, matches] of [...bracketRounds].sort(([left], [right]) => {
+      const [leftBracket, leftRound] = left.split("-");
+      const [rightBracket, rightRound] = right.split("-");
+      return bracketOrder[leftBracket] - bracketOrder[rightBracket] || Number(leftRound) - Number(rightRound);
+    })) {
+      const [bracket, round] = key.split("-");
+      const roundNumber = Number(round);
+      const roundCount = Math.max(...knockout.filter((match) => match.bracket === bracket).map((match) => match.round));
+      const hasByes = bracket === "winners" && tournament.byes?.some((bye) => bye.bracket === bracket && bye.round === 1);
+      const title = bracket === "thirdPlace" ? "Spiel um Platz 3"
+        : `${tournamentMatchPhaseName(bracket)} · ${knockoutRoundName(roundNumber, roundCount, hasByes, bracket)}`;
+      for (const match of matches) addMatchGroup(key, title, match);
+    }
+  }
+
+  let phaseIndex = 0;
+  const phases = [...matchGroups.values()].map(({ title, matches }) => {
+    const currentPhase = phaseIndex++;
+    const rows = matches.map((match) => `<tr data-phase="${currentPhase}"
+      data-team-search="${escapeHtml(`${match.homeTeam} ${match.awayTeam}`.toLocaleLowerCase("de"))}">
+      <td>${match.number}</td>
+      <td>${match.scheduledAt ? dateTimeLocal(match.scheduledAt) : "–"}</td>
+      <td>${escapeHtml(match.homeTeam)}</td>
+      <td class="public-match-score"><strong>${match.homeScore === null ? "– : –" : `${match.homeScore} : ${match.awayScore}`}</strong></td>
+      <td>${escapeHtml(match.awayTeam)}</td><td>${match.court}</td></tr>`).join("");
+    return `<section class="public-match-phase"><h3>${escapeHtml(title)}</h3><div class="table-wrap">
+      <table class="public-match-table"><thead><tr><th>Nr.</th><th>Uhrzeit</th><th>Heim</th><th>Ergebnis</th><th>Gast</th><th>Platz</th></tr></thead>
+      <tbody>${rows}</tbody></table></div></section>`;
+  }).join("");
+  const phaseOptions = [...matchGroups.values()].map(({ title }, index) =>
+    `<option value="${index}">${escapeHtml(title)}</option>`).join("");
+
+  appRoot.innerHTML = `<section class="page-heading public-tournament-heading"><div class="public-tournament-brand">
+    ${tournament.logoUrl ? `<img src="${escapeHtml(tournament.logoUrl)}" alt="${escapeHtml(tournament.organizerName || "Veranstalter")}">` : ""}
+    <div><p class="eyebrow">${tournament.organizerName ? escapeHtml(tournament.organizerName) : "ÖFFENTLICHES TURNIER"}</p>
+      <h1>${escapeHtml(tournament.name)}</h1><p class="muted">${tournamentSystemName(tournament.system)} · ${date(tournament.startDate)} · ${escapeHtml(tournament.startTime)}
+        ${tournament.location ? ` · ${escapeHtml(tournament.location)}` : ""}</p>
+      ${tournament.winner ? `<p class="pill">Turniersieger: ${escapeHtml(tournament.winner)}</p>` : ""}</div></div>
+    <div class="actions"><img class="tournament-qr" src="/api/public/tournaments/${encodeURIComponent(token)}/qr.svg" alt="QR-Code zum öffentlichen Turnier"></div></section>
+    <section class="public-tournament-content">
+      <aside class="public-tournament-sidebar">
+        ${tournament.system === "roundRobin" && tournament.standings.length ? `<section class="panel public-standings-panel">
+          <h2>Aktuelle Ligatabelle</h2>${standingTable(tournament.standings, "rankLabel")}</section>` : ""}
+        ${tournament.groups.map((group) => `<section class="panel public-standings-panel"><h2>${escapeHtml(group.name)} · Tabelle</h2>
+          ${standingTable(group.standings, "rankLabel")}</section>`).join("")}
+        ${tournament.teams.length ? `<details class="panel public-team-list"><summary>Mannschaften${tournament.teams.length ? ` · ${tournament.teams.length}` : ""}</summary>
+          <ul>${tournament.teams.map((team) => `<li><strong>${escapeHtml(team.name)}</strong>
+            ${team.players.length ? `<span>${team.players.map(escapeHtml).join(", ")}</span>` : ""}</li>`).join("")}</ul></details>` : ""}
+      </aside>
+      <section class="public-matches">
+        <div class="public-matches-heading"><div><p class="eyebrow">LIVE-ÜBERSICHT</p><h2>Spielplan und Ergebnisse</h2>
+          <p class="muted">${tournament.matches.filter((match) => match.homeScore !== null && match.awayScore !== null).length}
+            von ${tournament.matches.length} Spielen beendet · Nur Lesenzugriff</p></div></div>
+        ${tournament.matches.length ? `<div class="public-match-filters">
+          <label for="public-match-search">Mannschaft suchen</label><input id="public-match-search" type="search" placeholder="Teamname eingeben">
+          <label for="public-phase-filter">Turnierphase</label><select id="public-phase-filter"><option value="">Alle Phasen</option>${phaseOptions}</select>
+        </div><div id="public-match-phases">${phases}</div>` : `<div class="panel empty">Der Spielplan wurde noch nicht veröffentlicht.</div>`}
+      </section>
+    </section>
+    ${tournament.finalStandings.length ? `<section class="panel final-standings public-final-standings"><h2>Abschlusstabelle</h2>
+      ${standingTable(tournament.finalStandings, "rankLabel")}</section>` : ""}
+    <p class="muted public-readonly-note">Diese öffentliche Seite dient der Ergebniskontrolle und dem Überblick über den Turnierablauf. Ergebnisse werden von der Turnierleitung gepflegt.</p>`;
+  const updateMatches = () => {
+    const search = document.querySelector("#public-match-search")?.value.trim().toLocaleLowerCase("de") ?? "";
+    const phase = document.querySelector("#public-phase-filter")?.value ?? "";
+    for (const row of document.querySelectorAll("#public-match-phases tbody tr")) {
+      row.hidden = (phase !== "" && row.dataset.phase !== phase) ||
+        (search !== "" && !row.dataset.teamSearch.includes(search));
+    }
+    for (const section of document.querySelectorAll("#public-match-phases .public-match-phase")) {
+      section.hidden = !section.querySelector("tbody tr:not([hidden])");
+    }
+  };
+  document.querySelector("#public-match-search")?.addEventListener("input", updateMatches);
+  document.querySelector("#public-phase-filter")?.addEventListener("change", updateMatches);
+}
+
+function beamerStandingTable(rows, showRank = false, rankKey = null) {
+  return `<div class="beamer-table-wrap"><table class="beamer-table"><thead><tr>${showRank ? "<th>#</th>" : ""}
+    <th>Mannschaft</th><th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Pkt.</th></tr></thead>
+    <tbody>${rows.map((row, index) => `<tr>${showRank ? `<td>${escapeHtml(rankKey ? row[rankKey] : index + 1)}</td>` : ""}
+      <td>${escapeHtml(row.name)}</td><td>${row.played}</td><td>${row.wins}</td><td>${row.draws}</td><td>${row.losses}</td>
+      <td>${row.goalsFor}:${row.goalsAgainst}</td><td>${row.goalDifference > 0 ? "+" : ""}${row.goalDifference}</td><td>${row.points}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+function beamerMatches(matches, showGroup = false) {
+  return `<div class="beamer-table-wrap"><table class="beamer-table beamer-match-table"><thead><tr>
+    <th>Spiel</th>${showGroup ? "<th>Gr.</th>" : ""}<th>Heim</th><th>Ergebnis</th><th>Gast</th><th>Platz</th><th>Uhrzeit</th></tr></thead><tbody>
+    ${matches.map((match) => `<tr><td>${match.number}</td>
+      ${showGroup ? `<td>${escapeHtml(match.groupName || `Gruppe ${match.groupNumber}`)}</td>` : ""}
+      <td>${escapeHtml(match.homeTeam)}</td>
+      <td class="beamer-score">${match.homeScore === null ? "–" : `${match.homeScore} : ${match.awayScore}`}</td>
+      <td>${escapeHtml(match.awayTeam)}</td><td>${match.court}</td>
+      <td>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "–"}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+function beamerByes(byes) {
+  return byes.length ? `<div class="beamer-byes"><h3>Freilos · direkt weiter</h3>
+    ${byes.map((bye) => `<span class="beamer-bye">${escapeHtml(bye.name)}</span>`).join("")}</div>` : "";
+}
+
+function beamerRowsPerSlide(publicView) {
+  const reservedFooter = publicView ? 190 : 75;
+  const usableHeight = Math.max(360, window.innerHeight - 100 - reservedFooter - 70 - 70);
+  return Math.max(4, Math.floor(usableHeight / 46));
+}
+
+function buildBeamerSlides(tournament, publicView) {
+  const slides = [];
+  const rowsPerSlide = beamerRowsPerSlide(publicView);
+  const groupMatches = tournament.matches.filter((match) => match.bracket === "groups");
+  if (tournament.system === "roundRobin") {
+    const matchdays = new Map();
+    for (const match of tournament.matches) {
+      const dayMatches = matchdays.get(match.round) ?? [];
+      dayMatches.push(match);
+      matchdays.set(match.round, dayMatches);
+    }
+    const allMatches = [...matchdays].sort(([left], [right]) => left - right);
+    const matchCapacity = Math.max(3, Math.floor(rowsPerSlide * .7));
+    for (const [matchday, matches] of allMatches) {
+      for (let offset = 0; offset < matches.length; offset += matchCapacity) {
+        const pageMatches = matches.slice(offset, offset + matchCapacity);
+        const segment = matches.length > matchCapacity ? ` · Spiele ${offset + 1}–${offset + pageMatches.length}` : "";
+        slides.push({
+          title: `Spieltag ${matchday} von ${matchdays.size}${segment}`,
+          content: `<div class="beamer-columns beamer-league-layout">
+            <section class="beamer-standings"><h3>${tournament.complete ? "Abschlusstabelle" : "Aktuelle Ligatabelle"}</h3>${beamerStandingTable(tournament.standings, true)}</section>
+            <section class="beamer-fixtures"><h3>Spiele des Spieltags</h3>${beamerMatches(pageMatches)}</section>
+          </div>`
+        });
+      }
+    }
+    if (!allMatches.length) {
+      slides.push({
+        title: tournament.complete ? "Abschlusstabelle · Liga" : "Aktueller Tabellenstand · Liga",
+        content: `<div class="beamer-standings-full">${beamerStandingTable(tournament.standings, true)}</div>`
+      });
+    }
+  }
+  if (tournament.system === "worldCup") {
+    const groupNames = new Map(tournament.groups.map((group) => [group.groupNumber, group.name]));
+    for (let offset = 0; offset < tournament.groups.length; offset += 4) {
+      const groups = tournament.groups.slice(offset, offset + 4);
+      const page = tournament.groups.length > 4 ? ` · Gruppen ${offset + 1}–${offset + groups.length}` : "";
+      slides.push({
+        title: `Gruppenübersicht · Tabellenstand${page}`,
+        content: `<div class="beamer-group-standings group-count-${groups.length}">${groups.map((group) => `
+          <section><h3>${escapeHtml(group.name)}</h3>${beamerStandingTable(group.standings, true)}</section>`).join("")}</div>`
+      });
+    }
+    const matchdays = new Map();
+    for (const match of groupMatches) {
+      const dayMatches = matchdays.get(match.round) ?? [];
+      dayMatches.push(match);
+      matchdays.set(match.round, dayMatches);
+    }
+    for (const [matchday, matches] of [...matchdays].sort(([left], [right]) => left - right)) {
+      const groupMatchCapacity = Math.max(3, rowsPerSlide - 1);
+      for (let offset = 0; offset < matches.length; offset += groupMatchCapacity) {
+        const pageMatches = matches.slice(offset, offset + groupMatchCapacity);
+        const segment = matches.length > groupMatchCapacity ? ` · Spiele ${offset + 1}–${offset + pageMatches.length}` : "";
+        slides.push({
+          title: `Gruppenspiele · Spieltag ${matchday}${segment}`,
+            content: `<div class="beamer-group-fixtures">${beamerMatches(pageMatches.map((match) => ({
+              ...match, groupName: groupNames.get(match.groupNumber)
+            })), true)}</div>`
+          });
+      }
+    }
+  }
+  const knockout = tournament.system === "roundRobin"
+    ? []
+    : tournament.matches.filter((match) => match.bracket !== "groups");
+  if (knockout.length || tournament.byes.length) {
+    const rounds = new Map();
+    for (const item of [...knockout, ...tournament.byes]) {
+      const key = `${item.bracket}-${item.round}`;
+      const roundItems = rounds.get(key) ?? { matches: [], byes: [] };
+      if ("homeTeam" in item) roundItems.matches.push(item);
+      else roundItems.byes.push(item);
+      rounds.set(key, roundItems);
+    }
+    const bracketOrder = { winners: 0, losers: 1, final: 2, thirdPlace: 3 };
+    const orderedRounds = [...rounds].sort(([left], [right]) => {
+      const [leftBracket, leftRound] = left.split("-");
+      const [rightBracket, rightRound] = right.split("-");
+      return bracketOrder[leftBracket] - bracketOrder[rightBracket] || Number(leftRound) - Number(rightRound);
+    });
+    const roundBlocks = orderedRounds.map(([key, { matches, byes }]) => {
+      const [bracket, round] = key.split("-");
+      const roundNumber = Number(round);
+      const roundCount = Math.max(...[...knockout, ...tournament.byes]
+        .filter((item) => item.bracket === bracket).map((item) => item.round));
+      const firstRoundHasByes = bracket === "winners" && tournament.byes.some((bye) => bye.bracket === bracket && bye.round === 1);
+      const phase = bracket === "thirdPlace" ? "Spiel um Platz 3"
+        : tournament.system === "worldCup" ? `K.-o.-Phase · ${knockoutRoundName(roundNumber, roundCount, firstRoundHasByes, bracket)}`
+          : `${tournamentMatchPhaseName(bracket)} · ${knockoutRoundName(roundNumber, roundCount, firstRoundHasByes, bracket)}`;
+      return { title: phase, matches, byes, cost: matches.length + byes.length + 2 };
+    });
+    const knockoutPages = [];
+    let pageBlocks = [];
+    let pageRows = 0;
+    for (const block of roundBlocks) {
+      if (pageBlocks.length && pageRows + block.cost > rowsPerSlide) {
+        knockoutPages.push({ blocks: pageBlocks, rows: pageRows });
+        pageBlocks = [];
+        pageRows = 0;
+      }
+      if (block.cost > rowsPerSlide) {
+        if (pageBlocks.length) knockoutPages.push({ blocks: pageBlocks, rows: pageRows });
+        pageBlocks = [];
+        if (!block.matches.length) {
+          knockoutPages.push({ blocks: [block], rows: block.cost });
+          continue;
+        }
+        let offset = 0;
+        while (offset < block.matches.length) {
+          const matchCapacity = Math.max(1, rowsPerSlide - 2 - (offset === 0 ? block.byes.length : 0));
+          const matches = block.matches.slice(offset, offset + matchCapacity);
+          knockoutPages.push({ blocks: [{ ...block, matches, byes: offset === 0 ? block.byes : [] }],
+            rows: matches.length + (offset === 0 ? block.byes.length : 0) + 2 });
+          offset += matches.length;
+        }
+        pageRows = 0;
+      } else {
+        pageBlocks.push(block);
+        pageRows += block.cost;
+      }
+    }
+    if (pageBlocks.length) knockoutPages.push({ blocks: pageBlocks, rows: pageRows });
+    knockoutPages.forEach(({ blocks, rows }, index) => {
+      const appendFinal = index === knockoutPages.length - 1 && tournament.finalStandings.length > 0 &&
+        tournament.complete && rows <= 4 && tournament.finalStandings.length <= 6;
+      slides.push({
+        title: blocks.map((block) => block.title).join(" · "),
+        content: appendFinal
+          ? `<div class="beamer-knockout-columns"><div>${blocks.map((block) => `<section class="beamer-knockout-block"><h3>${escapeHtml(block.title)}</h3>${beamerMatches(block.matches)}${beamerByes(block.byes)}</section>`).join("")}</div>
+              <section class="beamer-knockout-final"><h3>Abschlusstabelle</h3>${beamerStandingTable(tournament.finalStandings, true, "rankLabel")}</section></div>`
+          : `<div class="beamer-knockout-fixtures">${blocks.map((block) => `<section class="beamer-knockout-block"><h3>${escapeHtml(block.title)}</h3>${beamerMatches(block.matches)}${beamerByes(block.byes)}</section>`).join("")}</div>`
+      });
+    });
+  }
+  if (tournament.system !== "roundRobin" && tournament.finalStandings.length &&
+      !(slides.some((slide) => slide.content.includes("beamer-knockout-final")))) {
+    slides.push({
+      title: "Abschlusstabelle",
+      content: `<div class="beamer-standings-full">${beamerStandingTable(tournament.finalStandings, true, "rankLabel")}</div>`
+    });
+  }
+  return slides.length ? slides : [{ title: "Turnierübersicht", content: `<p class="beamer-empty">Der Spielplan wurde noch nicht veröffentlicht.</p>` }];
+}
+
+async function renderBeamer() {
+  nav.hidden = true;
+  document.body.classList.add("beamer-mode");
+  let slideIndex = 0;
+  let slides = [];
+  let tournament = null;
+  let slideTimer = null;
+  let refreshTimer = null;
+  let clockTimer = null;
+  const handleKeyDown = (event) => {
+    if (event.key === "ArrowRight") document.querySelector("#beamer-next")?.click();
+    if (event.key === "ArrowLeft") document.querySelector("#beamer-prev")?.click();
+  };
+  const publicView = window.location.pathname.startsWith("/turnier/");
+  const token = window.location.pathname.match(/^\/turnier\/([^/]+)\/beamer\/?$/)?.[1];
+  const privateId = window.location.pathname.match(/^\/turnier-intern\/([^/]+)\/beamer\/?$/)?.[1];
+  const fetchData = async () => {
+    const endpoint = publicView
+      ? `/api/public/tournaments/${encodeURIComponent(token)}`
+      : `/api/tournaments/${encodeURIComponent(privateId)}/beamer`;
+    const result = await api(endpoint);
+    tournament = result.tournament;
+    slides = buildBeamerSlides(tournament, publicView);
+    slideIndex %= slides.length;
+    draw();
+  };
+  const draw = () => {
+    const slide = slides[slideIndex];
+    if (!slide || !tournament) return;
+    appRoot.innerHTML = `<main class="beamer-screen${publicView ? " beamer-screen-public" : ""}">
+      <header class="beamer-header">
+        <div class="beamer-brand">${tournament.logoUrl ? `<img src="${escapeHtml(tournament.logoUrl)}" alt="">` : ""}
+          <div>${tournament.organizerName ? `<p>${escapeHtml(tournament.organizerName)}</p>` : ""}
+            <h1>${escapeHtml(tournament.name)}</h1></div></div>
+        <div class="beamer-meta"><span>${tournamentSystemName(tournament.system)}</span>
+          <span>${date(tournament.startDate)} · ${escapeHtml(tournament.startTime)}</span>
+          <span id="beamer-clock"></span></div>
+      </header>
+      <section class="beamer-slide"><div class="beamer-slide-heading"><h2>${escapeHtml(slide.title)}</h2>
+        ${tournament.winner ? `<span class="beamer-winner">Sieger: ${escapeHtml(tournament.winner)}</span>` : ""}</div>
+        ${slide.content}</section>
+      <footer class="beamer-footer"><span>${slideIndex + 1} / ${slides.length}</span>
+        <div class="beamer-controls"><button class="button beamer-button" type="button" id="beamer-prev" aria-label="Vorherige Ansicht">‹</button>
+          <button class="button beamer-button" type="button" id="beamer-next" aria-label="Nächste Ansicht">›</button>
+          <button class="button beamer-button" type="button" id="beamer-fullscreen">Vollbild</button></div>
+        ${publicView ? `<img class="beamer-qr" src="/api/public/tournaments/${encodeURIComponent(token)}/qr.svg" alt="QR-Code zum öffentlichen Turnier">` : "<span>Interne Anzeige</span>"}</footer>
+    </main>`;
+    document.querySelector("#beamer-prev").addEventListener("click", () => { slideIndex = (slideIndex - 1 + slides.length) % slides.length; draw(); });
+    document.querySelector("#beamer-next").addEventListener("click", () => { slideIndex = (slideIndex + 1) % slides.length; draw(); });
+    document.querySelector("#beamer-fullscreen").addEventListener("click", () => {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch((error) => showNotice(error.message, true));
+      else document.exitFullscreen();
+    });
+    updateClock();
+  };
+  const updateClock = () => {
+    const clock = document.querySelector("#beamer-clock");
+    if (clock) clock.textContent = new Intl.DateTimeFormat("de-DE", {
+      timeStyle: "medium", timeZone: "Europe/Berlin"
+    }).format(new Date());
+  };
+  let resizeTimer = null;
+  const handleResize = () => {
+    window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(() => {
+      if (!tournament) return;
+      slides = buildBeamerSlides(tournament, publicView);
+      slideIndex %= slides.length;
+      draw();
+    }, 150);
+  };
+  await fetchData();
+  slideTimer = window.setInterval(() => { slideIndex = (slideIndex + 1) % slides.length; draw(); }, 20000);
+  refreshTimer = window.setInterval(() => fetchData().catch((error) => showNotice(error.message, true)), 12000);
+  clockTimer = window.setInterval(updateClock, 1000);
+  window.addEventListener("keydown", handleKeyDown);
+  window.addEventListener("resize", handleResize);
+  window.addEventListener("beforeunload", () => {
+    window.clearInterval(slideTimer);
+    window.clearInterval(refreshTimer);
+    window.clearInterval(clockTimer);
+    window.clearTimeout(resizeTimer);
+    window.removeEventListener("keydown", handleKeyDown);
+    window.removeEventListener("resize", handleResize);
+    document.body.classList.remove("beamer-mode");
+  }, { once: true });
+}
+
+async function renderStandaloneTournaments(tournamentId = null, mixAssignments = null) {
+  activeCampId = null;
+  sessionStorage.removeItem("activeCampId");
+  if (!tournamentId) {
+    const { tournaments } = await api("/api/tournaments");
+    appRoot.innerHTML = `<section class="page-heading"><div><h1>Eigenständige Turniere</h1>
+      <p class="muted">Turniere unabhängig von einem Camp planen, Mannschaften mischen und Spielpläne verwalten.</p></div></section>
+      <form id="standalone-tournament-create" class="panel"><h2>Turnier anlegen</h2><div class="form-grid">
+        <div class="field"><label for="standalone-name">Name</label><input id="standalone-name" name="name" maxlength="120" required></div>
+        <div class="field"><label for="standalone-location">Spielort</label><input id="standalone-location" name="location" maxlength="160"></div>
+        <div class="field"><label for="standalone-system">Spielsystem</label><select id="standalone-system" name="system">
+          <option value="roundRobin">Liga / Round-Robin</option><option value="singleElimination">Einfaches K.-o.</option>
+          <option value="doubleElimination">Double-K.-o.</option><option value="worldCup">WM-Modus</option></select></div>
+        <div class="field"><label for="standalone-teams">Anzahl Mannschaften</label><input id="standalone-teams" name="teamCount" type="number" min="2" max="32" value="4" required></div>
+        <div class="field"><label for="standalone-size">Spieler je Team (max.)</label><input id="standalone-size" name="teamSize" type="number" min="1" max="30" value="5" required></div>
+        <div class="field"><label for="standalone-venues">Spielfelder</label><input id="standalone-venues" name="venueCount" type="number" min="1" max="32" value="2" required></div>
+        <div class="field"><label for="standalone-date">Turniertag</label><input id="standalone-date" name="startDate" type="date" value="${localDateValue()}" required></div>
+        <div class="field"><label for="standalone-time">Startzeit</label><input id="standalone-time" name="startTime" type="time" value="09:00" required></div>
+        <div class="field"><label for="standalone-duration">Minuten je Partie</label><input id="standalone-duration" name="matchDurationMinutes" type="number" min="1" max="300" value="15" required></div>
+        <div class="field"><label for="standalone-break">Wechsel-/Pufferzeit</label><input id="standalone-break" name="breakMinutes" type="number" min="0" max="240" value="5" required></div>
+        <div class="field"><label for="standalone-group-size">Teams pro Gruppe (WM)</label><input name="groupSize" type="number" min="2" max="16" value="4"></div>
+        <div class="field"><label for="standalone-qualifiers">Qualifizierte je Gruppe (WM)</label><input name="qualifiersPerGroup" type="number" min="1" max="16" value="2"></div>
+      </div><h3>Mannschaftsnamen</h3><p class="muted">Lege die Teams bereits vor dem Turnierstart mit ihren Namen an.</p>
+      <div id="standalone-team-name-list" class="form-grid">${standaloneTeamNameMarkup(4)}</div>
+      <label class="check-field"><input type="checkbox" name="isPublic"> Öffentliches Turnier mit Lesezugang und QR-Code</label>
+      <p class="muted">Öffentliche Turniere erscheinen auf der Startseite. Der QR-Code öffnet Spielplan und Ergebnisse ohne Anmeldung.</p>
+      <button class="button primary" type="submit">Turnier erstellen</button></form>
+      <section class="toolbar"><h2>Turniere</h2></section>
+      ${tournaments.length ? `<div class="table-wrap"><table><thead><tr><th>Turnier</th><th>System</th><th>Datum / Ort</th><th>Spieler</th><th>Sichtbarkeit</th><th></th></tr></thead><tbody>
+        ${tournaments.map((tournament) => `<tr><td>${escapeHtml(tournament.name)}</td><td>${tournamentSystemName(tournament.system)}</td>
+          <td>${date(tournament.startDate)} · ${escapeHtml(tournament.location)}</td><td>${tournament.playerCount}</td>
+          <td>${tournament.isPublic ? "Öffentlich" : "Geschlossen"}</td><td><div class="actions">
+            <button type="button" class="button open-standalone-tournament" data-id="${tournament.id}">Öffnen</button>
+            <button type="button" class="button danger delete-standalone-tournament" data-id="${tournament.id}">Löschen</button>
+          </div></td></tr>`).join("")}</tbody></table></div>`
+        : `<div class="panel empty">Noch keine eigenständigen Turniere angelegt.</div>`}`;
+    document.querySelector("#standalone-tournament-create").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const values = new FormData(event.currentTarget);
+      try {
+        const created = await api("/api/tournaments", { method: "POST", body: JSON.stringify({
+          name: values.get("name"), location: values.get("location"), system: values.get("system"),
+          teamCount: Number(values.get("teamCount")), teamSize: Number(values.get("teamSize")),
+          venueCount: Number(values.get("venueCount")), startDate: values.get("startDate"),
+          startTime: values.get("startTime"), matchDurationMinutes: Number(values.get("matchDurationMinutes")),
+          breakMinutes: Number(values.get("breakMinutes")), groupSize: Number(values.get("groupSize")),
+          qualifiersPerGroup: Number(values.get("qualifiersPerGroup")), isPublic: values.get("isPublic") === "on",
+          teamNames: values.getAll("teamNames")
+        }) });
+        navigateAppRoute(`tournaments/${encodeURIComponent(created.tournament.id)}`);
+      } catch (error) { showNotice(error.message, true); }
+    });
+    document.querySelector("#standalone-teams").addEventListener("input", (event) => {
+      const currentNames = [...document.querySelectorAll("#standalone-team-name-list input")].map((input) => input.value);
+      const count = Math.max(2, Math.min(32, Number(event.currentTarget.value) || 2));
+      document.querySelector("#standalone-team-name-list").innerHTML = standaloneTeamNameMarkup(count, currentNames);
+    });
+    document.querySelectorAll(".open-standalone-tournament").forEach((button) => button.addEventListener("click", () =>
+      navigateAppRoute(`tournaments/${encodeURIComponent(button.dataset.id)}`)));
+    document.querySelectorAll(".delete-standalone-tournament").forEach((button) => button.addEventListener("click", async () => {
+      if (!window.confirm("Turnier einschließlich Spielern, Ergebnissen und Spielplan löschen?")) return;
+      try {
+        await api(`/api/tournaments/${button.dataset.id}`, { method: "DELETE" });
+        await renderStandaloneTournaments();
+      } catch (error) { showNotice(error.message, true); }
+    }));
+    return;
+  }
+
+  const tournament = await api(`/api/tournaments/${tournamentId}`);
+  const assignedTeamByPlayer = new Map((mixAssignments ?? []).map((assignment) => [assignment.playerId, assignment.teamId]));
+  const teams = tournament.teams;
+  const hasResults = tournament.matches.some((match) => match.homeScore !== null || match.awayScore !== null);
+  const canEditRoster = tournament.matches.length === 0 || (!tournament.planConfirmed && !hasResults);
+  const rosterTable = tournament.players.length ? `<div class="table-wrap"><table><thead><tr><th>Spieler/in</th><th>Stärke</th>
+    <th>Mannschaft</th>${canEditRoster ? "<th></th>" : ""}</tr></thead><tbody>${tournament.players.map((player) =>
+      `<tr><td>${escapeHtml(player.firstName)} ${escapeHtml(player.lastName)}</td><td>${player.skill}/10</td>
+       <td>${canEditRoster ? `<select name="team-${player.id}" aria-label="Team von ${escapeHtml(player.firstName)} ${escapeHtml(player.lastName)}">
+         <option value="">Noch nicht zugeordnet</option>${teams.map((team) => `<option value="${team.id}" ${
+           (assignedTeamByPlayer.get(player.id) ?? player.teamId) === team.id ? "selected" : ""}>${escapeHtml(team.name)}</option>`).join("")}</select>`
+        : escapeHtml(teams.find((team) => team.id === player.teamId)?.name ?? "–")}</td>
+       ${canEditRoster ? `<td><button class="button danger remove-tournament-player" data-id="${player.id}" type="button">Entfernen</button></td>` : ""}
+       </tr>`).join("")}</tbody></table></div>` : `<div class="empty">Füge zunächst Spieler/innen hinzu.</div>`;
+  const groupsMarkup = tournament.groups.map((group) => !tournament.planConfirmed
+    ? `<section class="panel wc-draft-group" data-group-number="${group.groupNumber}"><h3>${escapeHtml(group.name)} · Gruppeneinteilung</h3>
+        <p class="muted">Ziehe ein Team auf ein anderes, um die Gruppenplätze zu tauschen.</p>
+        <div class="wc-draft-team-list">${group.standings.map((row) => `<article class="wc-draft-team" draggable="true"
+          data-team-id="${row.teamId}" tabindex="0" aria-label="${escapeHtml(row.name)}, verschiebbares Team">
+          <span class="drag-grip" aria-hidden="true">⠿</span><strong>${escapeHtml(row.name)}</strong>
+          ${(teams.find((team) => team.id === row.teamId)?.players ?? []).length
+            ? `<small>${teams.find((team) => team.id === row.teamId).players
+              .map((player) => escapeHtml(`${player.firstName} ${player.lastName}`)).join(", ")}</small>` : ""}
+          <select class="wc-draft-team-group" id="draft-group-${row.teamId}" data-team-id="${row.teamId}"
+            aria-label="Gruppe für ${escapeHtml(row.name)}">
+            ${tournament.groups.map((option) => `<option value="${option.groupNumber}" ${option.groupNumber === group.groupNumber ? "selected" : ""}>${escapeHtml(option.name)}</option>`).join("")}
+          </select></article>`).join("")}</div></section>`
+    : `<section class="panel"><h3>${escapeHtml(group.name)} · aktueller Tabellenstand</h3>
+    <div class="table-wrap"><table><thead><tr><th>Pl.</th><th>Team</th><th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Pkt.</th>
+    ${!tournament.knockoutStarted ? "<th>Weiter</th>" : ""}</tr></thead><tbody>${group.standings.map((row, index) =>
+      `<tr><td>${index + 1}</td><td>${escapeHtml(row.name)}</td><td>${row.played}</td><td>${row.wins}</td><td>${row.draws}</td>
+      <td>${row.losses}</td><td>${row.goalsFor}:${row.goalsAgainst}</td><td>${row.goalDifference}</td><td>${row.points}</td>
+      ${!tournament.knockoutStarted ? `<td><input type="checkbox" name="qualifyingTeamIds" form="standalone-start-knockout" value="${row.teamId}" ${
+        index < tournament.qualifiersPerGroup ? "checked" : ""} aria-label="${escapeHtml(row.name)} qualifizieren"></td>` : ""}</tr>`).join("")}</tbody></table></div></section>`).join("");
+  appRoot.innerHTML = `<section class="page-heading"><div><button type="button" class="text-link" id="back-standalone-tournaments">← Turnierübersicht</button>
+    <h1>${escapeHtml(tournament.name)}</h1><p class="muted">${tournamentSystemName(tournament.system)} · ${date(tournament.startDate)} · ${escapeHtml(tournament.location || "Kein Spielort angegeben")}</p></div>
+    <div class="actions"><a class="button" href="/api/tournaments/${tournamentId}/export.csv">CSV exportieren</a>
+      <a class="button" href="/api/tournaments/${tournamentId}/export.pdf">PDF exportieren</a>
+      ${tournament.isPublic ? `<a class="button primary" href="/turnier/${encodeURIComponent(tournament.publicToken)}" target="_blank" rel="noopener">Öffentliche Ansicht</a>` : ""}
+    </div></section>
+    <form id="standalone-beamer-settings" class="panel"><h2>Beamer- und Leseansicht</h2>
+      <label class="check-field"><input name="isPublic" type="checkbox" ${tournament.isPublic ? "checked" : ""}>
+        Öffentlichen Lesezugang und QR-Code aktivieren</label>
+      <label class="check-field"><input name="showPlayerNames" type="checkbox" ${tournament.showPlayerNames ? "checked" : ""}>
+        Spielernamen in öffentlicher und Beameransicht anzeigen (standardmäßig aus)</label>
+      <div class="field"><label for="standalone-organizer-name">Veranstaltername</label>
+        <input id="standalone-organizer-name" name="organizerName" maxlength="120" value="${escapeHtml(tournament.organizerName || "")}"></div>
+      <div class="field"><label for="standalone-logo">Veranstalterlogo (JPEG, PNG oder GIF)</label><input id="standalone-logo" name="logo" type="file" accept="image/jpeg,image/png,image/gif"></div>
+      <div class="tournament-display-actions">
+        <button class="button primary" type="submit">Einstellungen speichern</button>
+        <a class="button" href="${tournament.isPublic
+    ? `/turnier/${encodeURIComponent(tournament.publicToken)}/beamer`
+    : `/turnier-intern/${encodeURIComponent(tournamentId)}/beamer`}" target="_blank" rel="noopener">Beameransicht öffnen</a>
+        ${tournament.isPublic ? `<img class="tournament-qr" src="/api/tournaments/${tournamentId}/public-qr.svg" alt="QR-Code zur öffentlichen Turnierübersicht">
+          <span class="muted">QR-Code zur öffentlichen Übersicht</span>` : `<span class="muted">Turnier bleibt geschlossen</span>`}
+      </div>
+    </form>
+    ${canEditRoster ? `<section class="panel"><h2>Kader (optional)</h2>
+      <p class="muted">Ein Turnier kann auch ohne Spielerliste durchgeführt werden.</p>
+      <button class="button" type="button" id="toggle-standalone-roster" aria-expanded="${mixAssignments ? "true" : "false"}">
+        ${tournament.players.length ? "Kader verwalten" : "Spieler/innen hinzufügen (optional)"}</button>
+      <div id="standalone-roster-editor" ${mixAssignments ? "" : "hidden"}>
+      <form id="standalone-player-create" class="form-grid">
+      <div class="field"><label for="player-first">Vorname</label><input id="player-first" name="firstName" maxlength="80" required></div>
+      <div class="field"><label for="player-last">Nachname</label><input id="player-last" name="lastName" maxlength="80" required></div>
+      <div class="field"><label for="player-skill">Spielstärke (1–10)</label><input id="player-skill" name="skill" type="number" min="1" max="10" value="5" required></div>
+      <button class="button" type="submit">Spieler/in hinzufügen</button></form>
+      <form id="tournament-mix-preview" class="actions"><label>Vorschlag <select name="mode"><option value="skill">Nach Spielstärke ausgleichen</option><option value="random">Zufällig</option></select></label>
+        <button class="button" type="submit">Mischvorschlag erstellen</button></form>
+      <form id="standalone-assignments"><h3>Teamzuordnung prüfen</h3>${rosterTable}
+        ${tournament.players.length ? `<button class="button primary" type="submit">Teamzuordnung übernehmen</button>` : ""}</form>
+      <p class="muted">Teams: ${teams.map((team) => escapeHtml(team.name)).join(" · ")}. Während des WM-Planentwurfs kann der Kader noch geändert werden.</p>
+      </div>
+    </section>` : `<section class="panel"><h2>Teams</h2><div class="grid">${teams.map((team) =>
+      `<article class="card"><h3>${escapeHtml(team.name)}</h3><ul>${team.players.map((player) =>
+        `<li>${escapeHtml(player.firstName)} ${escapeHtml(player.lastName)}</li>`).join("")}</ul></article>`).join("")}</div></section>`}
+    ${!tournament.matches.length ? `<button class="button primary" id="generate-standalone-matches">${tournament.system === "worldCup" ? "Gruppen- und Spielplan als Entwurf erzeugen" : "Spielplan erzeugen"}</button>` : ""}
+    ${tournament.system === "worldCup" ? `<section class="world-cup-groups"><h2>Gruppenphase · ${tournament.groups.length} Gruppen</h2>
+      ${!tournament.planConfirmed && tournament.matches.length ? `<div class="panel"><h3>Turnierplan prüfen</h3>
+        <p>Du kannst Teams zwischen den Gruppen tauschen und den optionalen Kader noch bearbeiten. Ergebnisse sind erst nach der Bestätigung möglich.</p>
+        <button class="button primary" type="button" id="confirm-standalone-plan">Turnierplan bestätigen</button></div>` : ""}
+      ${groupsMarkup}${!tournament.knockoutStarted && tournament.matches.filter((match) => match.bracket === "groups").length &&
+        tournament.planConfirmed &&
+        tournament.matches.filter((match) => match.bracket === "groups").every((match) => match.homeScore !== null && match.awayScore !== null)
+        ? `<form id="standalone-start-knockout" class="panel"><h3>K.-o.-Phase starten</h3>${scheduleFields(tournament, "standalone-knockout")}
+          <label class="check-field"><input type="checkbox" name="thirdPlaceMatch"> Spiel um Platz 3</label>
+          <button class="button primary" type="submit">K.-o.-Phase vorbereiten</button></form>` : ""}</section>` : ""}
+    ${renderCurrentLeagueStandings(tournament)}
+    ${tournament.matches.length ? `<section class="panel"><h2>Spielplan und Ergebnisse</h2>
+      ${renderStandaloneMatches(tournament.matches, tournament.venueCount, tournament.knockoutStarted, tournament.planConfirmed, tournament.system)}
+      ${tournament.complete ? `<h2>Abschlusstabelle</h2>${renderFinalStandings(tournament)}` : ""}</section>` : ""}`;
+
+  document.querySelector("#back-standalone-tournaments").addEventListener("click", () => navigateAppRoute("tournaments"));
+  document.querySelector("#toggle-standalone-roster")?.addEventListener("click", (event) => {
+    const editor = document.querySelector("#standalone-roster-editor");
+    editor.hidden = !editor.hidden;
+    event.currentTarget.setAttribute("aria-expanded", String(!editor.hidden));
+  });
+  document.querySelector("#standalone-beamer-settings").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    try {
+      await api(`/api/tournaments/${tournamentId}/display-settings`, {
+        method: "PUT",
+        body: JSON.stringify({
+          isPublic: values.has("isPublic"),
+          showPlayerNames: values.has("showPlayerNames"),
+          organizerName: values.get("organizerName")
+        })
+      });
+      const logo = values.get("logo");
+      if (logo?.size) {
+        const upload = new FormData();
+        upload.append("logo", logo);
+        await api(`/api/tournaments/${tournamentId}/logo`, { method: "POST", body: upload });
+      }
+      showNotice("Anzeigeeinstellungen gespeichert.");
+      await renderStandaloneTournaments(tournamentId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelector("#standalone-player-create")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    try {
+      await api(`/api/tournaments/${tournamentId}/players`, { method: "POST", body: JSON.stringify({
+        firstName: values.get("firstName"), lastName: values.get("lastName"), skill: Number(values.get("skill"))
+      }) });
+      await renderStandaloneTournaments(tournamentId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelectorAll(".remove-tournament-player").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await api(`/api/tournaments/${tournamentId}/players/${button.dataset.id}`, { method: "DELETE" });
+      await renderStandaloneTournaments(tournamentId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  document.querySelector("#tournament-mix-preview")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      const values = new FormData(event.currentTarget);
+      const preview = await api(`/api/tournaments/${tournamentId}/mix-preview`, {
+        method: "POST", body: JSON.stringify({ mode: values.get("mode") })
+      });
+      showNotice("Mischvorschlag erstellt. Prüfe die Teams und übernimm die Zuordnung.");
+      await renderStandaloneTournaments(tournamentId, preview.assignments);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelector("#standalone-assignments")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const assignments = tournament.players.map((player) => ({
+      playerId: player.id, teamId: form.get(`team-${player.id}`)
+    }));
+    if (assignments.some((assignment) => !assignment.teamId)) {
+      showNotice("Ordne bitte alle Spieler/innen einem Team zu.", true);
+      return;
+    }
+    try {
+      await api(`/api/tournaments/${tournamentId}/assignments`, { method: "POST", body: JSON.stringify({ assignments }) });
+      await renderStandaloneTournaments(tournamentId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelectorAll(".wc-draft-team[draggable='true']").forEach((teamCard) => {
+    teamCard.addEventListener("dragstart", (event) => {
+      event.dataTransfer.setData("text/plain", teamCard.dataset.teamId);
+      event.dataTransfer.effectAllowed = "move";
+    });
+    teamCard.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+    });
+    teamCard.addEventListener("drop", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const sourceTeamId = event.dataTransfer.getData("text/plain");
+      if (sourceTeamId && sourceTeamId !== teamCard.dataset.teamId) {
+        await swapStandaloneDraftTeams(tournamentId, tournament, sourceTeamId, teamCard.dataset.teamId);
+      }
+    });
+  });
+  document.querySelectorAll(".wc-draft-team-group").forEach((select) => {
+    select.addEventListener("change", async (event) => {
+      const sourceTeamId = event.currentTarget.dataset.teamId;
+      const destination = tournament.groups.find((group) => group.groupNumber === Number(event.currentTarget.value));
+      const target = destination?.standings.find((team) => team.teamId !== sourceTeamId);
+      if (target) await swapStandaloneDraftTeams(tournamentId, tournament, sourceTeamId, target.teamId);
+    });
+  });
+  document.querySelector("#generate-standalone-matches")?.addEventListener("click", async () => {
+    const message = tournament.system === "worldCup"
+      ? "Gruppen- und Spielplan als Entwurf erzeugen? Teams und der optionale Kader bleiben bis zur Bestätigung änderbar."
+      : "Spielplan jetzt erzeugen?";
+    if (!window.confirm(message)) return;
+    try {
+      await api(`/api/tournaments/${tournamentId}/generate-matches`, { method: "POST", body: "{}" });
+      await renderStandaloneTournaments(tournamentId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelector("#confirm-standalone-plan")?.addEventListener("click", async () => {
+    if (!window.confirm("Turnierplan bestätigen? Danach sind Gruppen und Kader gesperrt und Ergebnisse können eingetragen werden.")) return;
+    try {
+      await api(`/api/tournaments/${tournamentId}/confirm-plan`, { method: "POST", body: "{}" });
+      await renderStandaloneTournaments(tournamentId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelector("#standalone-start-knockout")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const qualifyingTeamIds = [...document.querySelectorAll('input[name="qualifyingTeamIds"]:checked')]
+      .map((checkbox) => checkbox.value);
+    if (qualifyingTeamIds.length < 2) {
+      showNotice("Wähle mindestens zwei Teams für die K.-o.-Phase aus.", true);
+      return;
+    }
+    const thirdPlaceMatch = values.get("thirdPlaceMatch") === "on";
+    if (thirdPlaceMatch && qualifyingTeamIds.length < 4) {
+      showNotice("Ein Spiel um Platz 3 benötigt mindestens vier qualifizierte Teams.", true);
+      return;
+    }
+    if (!window.confirm(`Die Gruppenphase wird eingefroren und ${qualifyingTeamIds.length} Teams wechseln in die K.-o.-Phase. Fortfahren?`)) return;
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      await api(`/api/tournaments/${tournamentId}/start-knockout`, { method: "POST", body: JSON.stringify({
+        qualifyingTeamIds, thirdPlaceMatch,
+        schedule: { venueCount: Number(values.get("venueCount")), matchDurationMinutes: Number(values.get("matchDurationMinutes")),
+          breakMinutes: Number(values.get("breakMinutes")), startDate: values.get("startDate"), startTime: values.get("startTime") }
+      }) });
+      showNotice("K.-o.-Phase wurde gestartet.");
+      await renderStandaloneTournaments(tournamentId);
+    } catch (error) {
+      button.disabled = false;
+      showNotice(error.message, true);
+    }
+  });
+  document.querySelectorAll(".save-standalone-match").forEach((button) => button.addEventListener("click", async () => {
+    const row = button.closest("[data-match-id]");
+    const home = row.querySelector('[name="homeScore"]').value;
+    const away = row.querySelector('[name="awayScore"]').value;
+    const body = { homeScore: home === "" ? null : Number(home), awayScore: away === "" ? null : Number(away),
+      court: Number(row.querySelector('[name="court"]').value), resetDependent: false };
+    try {
+      try {
+        await api(`/api/tournaments/${tournamentId}/matches/${button.dataset.id}`, { method: "PUT", body: JSON.stringify(body) });
+      } catch (error) {
+        if (!error.message.includes("Spätere Runden") || !window.confirm(`${error.message} Fortfahren?`)) throw error;
+        body.resetDependent = true;
+        await api(`/api/tournaments/${tournamentId}/matches/${button.dataset.id}`, { method: "PUT", body: JSON.stringify(body) });
+      }
+      await renderStandaloneTournaments(tournamentId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+}
+
+async function swapStandaloneDraftTeams(tournamentId, tournament, sourceTeamId, targetTeamId) {
+  const groups = tournament.groups.map((group) => group.standings.map((team) => team.teamId));
+  const sourceGroup = groups.findIndex((group) => group.includes(sourceTeamId));
+  const targetGroup = groups.findIndex((group) => group.includes(targetTeamId));
+  if (sourceGroup < 0 || targetGroup < 0 || sourceGroup === targetGroup) return;
+  const sourceIndex = groups[sourceGroup].indexOf(sourceTeamId);
+  const targetIndex = groups[targetGroup].indexOf(targetTeamId);
+  [groups[sourceGroup][sourceIndex], groups[targetGroup][targetIndex]] =
+    [groups[targetGroup][targetIndex], groups[sourceGroup][sourceIndex]];
+  try {
+    await api(`/api/tournaments/${tournamentId}/groups`, {
+      method: "PUT",
+      body: JSON.stringify({ groups })
+    });
+    await renderStandaloneTournaments(tournamentId);
+  } catch (error) {
+    showNotice(error.message, true);
+  }
+}
+
+function renderStandaloneMatches(matches, venueCount, knockoutStarted, planConfirmed = true, system = "") {
+  const editable = (match) => planConfirmed && !(match.bracket === "groups" && knockoutStarted);
+  return `<div class="table-wrap"><table><thead><tr><th>Phase</th><th>Spiel</th><th>Heim</th><th>Ergebnis</th><th>Gast</th><th>Platz</th><th>Start</th><th></th></tr></thead>
+    <tbody>${matches.map((match) => `<tr data-match-id="${match.id}">
+      <td>${escapeHtml(tournamentMatchPhase(system, match))}</td>
+      <td>${match.number}${match.scheduledAt ? `<small class="schedule-time">${dateTimeLocal(match.scheduledAt)}</small>` : ""}</td>
+      <td>${escapeHtml(match.homeTeam)}</td><td>${editable(match) ? `<div class="actions">
+        <input name="homeScore" type="number" min="0" max="99" value="${match.homeScore ?? ""}" aria-label="Tore ${escapeHtml(match.homeTeam)}">
+        <span>:</span><input name="awayScore" type="number" min="0" max="99" value="${match.awayScore ?? ""}" aria-label="Tore ${escapeHtml(match.awayTeam)}"></div>`
+        : !planConfirmed ? "Nach Planbestätigung" : `${match.homeScore ?? "–"} : ${match.awayScore ?? "–"}`}</td>
+      <td>${escapeHtml(match.awayTeam)}</td><td>${editable(match) ? `<input name="court" type="number" min="1" max="${venueCount}" value="${match.court}" aria-label="Platz">` : match.court}</td>
+      <td>${match.scheduledAt ? dateTimeLocal(match.scheduledAt) : "–"}</td>
+      <td>${editable(match) ? `<button class="button save-standalone-match" type="button" data-id="${match.id}">Speichern</button>` : "Gesperrt"}</td>
+    </tr>`).join("")}</tbody></table></div>`;
+}
+
+function leaveCamp() {
+  activeCampId = null;
+  sessionStorage.removeItem("activeCampId");
+  navigateAppRoute("dashboard");
+}
+
+function campMenuMarkup(camp, selected) {
+  const links = [
+    ["overview", "Camp-Übersicht"],
+    ["participants", "Teilnehmende"],
+    ["attendance", "Anwesenheit"],
+    ["schedule", "Wochenplanung"],
+    ["groups", "Gruppen"],
+    ["badges", "Abzeichen"],
+    ["training", "Trainingsbibliothek"],
+    ["gallery", "Galerie"],
+    ["tournaments", "Turniere"],
+    ["finances", "Finanzen"]
+  ];
+  return `<section class="camp-masthead">
+    <div class="camp-masthead-top">
+      <div class="camp-masthead-identity">
+        ${camp.logoUrl ? `<img class="camp-masthead-logo" src="${escapeHtml(camp.logoUrl)}" alt="Logo: ${escapeHtml(camp.title)}">` : ""}
+        <div><div class="camp-eyebrow">AKTIVES CAMP</div><h1>${escapeHtml(camp.title)}</h1>
+        <p>${date(camp.startsOn)} – ${date(camp.endsOn)} <span aria-hidden="true">·</span> ${escapeHtml(camp.location)}</p></div>
+      </div>
+    </div>
+    <button class="camp-menu-toggle" id="camp-menu-toggle" type="button" aria-expanded="false" aria-controls="camp-menu">
+      <span class="hamburger-icon" aria-hidden="true"><span></span><span></span><span></span></span>
+      <span>Camp-Menü</span><span class="menu-current">${links.find(([key]) => key === selected)?.[1] ?? ""}</span>
+    </button>
+    <nav class="camp-menu" id="camp-menu" aria-label="Camp-Bereiche">
+      ${links.map(([key, label]) => `<button type="button" class="camp-menu-item ${selected === key ? "selected" : ""}"
+        data-camp-page="${key}" ${selected === key ? 'aria-current="page"' : ""}>${label}</button>`).join("")}
+    </nav>
+  </section>`;
+}
+
+function wireCampMenu(campId, selected) {
+  document.querySelector("#camp-menu-toggle")?.addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    const expanded = button.getAttribute("aria-expanded") === "true";
+    button.setAttribute("aria-expanded", String(!expanded));
+    document.querySelector("#camp-menu")?.classList.toggle("mobile-open", !expanded);
+  });
+  document.querySelectorAll(".camp-menu-item").forEach((button) => button.addEventListener("click", () => {
+    navigateCampModule(campId, button.dataset.campPage);
+  }));
+  document.querySelector("#camp-menu-toggle")?.setAttribute("aria-label", `Camp-Menü. Aktuell: ${
+    ({ overview: "Camp-Übersicht", participants: "Teilnehmende", attendance: "Anwesenheit", schedule: "Wochenplanung", groups: "Gruppen", badges: "Abzeichen", training: "Trainingsbibliothek", gallery: "Galerie", tournaments: "Turniere", finances: "Finanzen" })[selected]
+  }`);
+}
+
+async function navigateCampModule(campId, page, detailId = null) {
+  navigateAppRoute(`camp/${encodeURIComponent(campId)}/${page}${detailId ? `/${encodeURIComponent(detailId)}` : ""}`);
+}
+
+async function renderCampModule(campId, page, detailId = null) {
+  try {
+    if (page === "overview") await renderCampHome(campId);
+    if (page === "participants") await renderCampRegistrations(campId);
+    if (page === "attendance") await renderCampAttendance(campId);
+    if (page === "schedule") {
+      const camp = camps.find((item) => item.id === campId) ?? (await api(`/api/camps/${campId}`)).camp;
+      await renderCampSchedule(campId, camp.startsOn);
+    }
+    if (page === "groups") await renderCampGroups(campId);
+    if (page === "badges") await renderCampBadges(campId);
+    if (page === "training") await renderTrainingResources(campId);
+    if (page === "gallery") await renderCampGallery(campId);
+    if (page === "tournaments") await renderCampTournaments(campId, detailId);
+    if (page === "finances") await renderCampFinances(campId);
+  } catch (error) {
+    showNotice(error instanceof Error ? error.message : "Der Camp-Bereich konnte nicht geladen werden.", true);
+  }
+}
+
+async function renderCampHome(campId) {
+  const camp = camps.find((item) => item.id === campId);
+  if (!camp) return leaveCamp();
+  activeCampId = campId;
+  sessionStorage.setItem("activeCampId", campId);
+  const today = localDateValue();
+  const [registrations, finances, attendance] = await Promise.all([
+    api(`/api/camps/${campId}/registrations`),
+    api(`/api/camps/${campId}/finances`),
+    today >= camp.startsOn && today <= camp.endsOn
+      ? api(`/api/camps/${campId}/attendance?date=${today}`)
+      : Promise.resolve({ summary: { presentCount: 0 } })
+  ]);
+  const active = registrations.registrations.filter((row) => row.status === "registered");
+  const paid = active.filter((row) => row.paymentStatus === "paid");
+  appRoot.innerHTML = `${campMenuMarkup(camp, "overview")}
+    <section class="camp-content">
+      <div class="camp-welcome"><div><span class="pill">Camp-Arbeitsbereich</span>
+        <h2>Willkommen im Camp</h2><p class="muted">Wähle einen Bereich im Camp-Menü, um Planung und Durchführung zu verwalten.</p></div></div>
+      <section class="camp-metrics" aria-label="Camp-Kennzahlen">
+        <article class="camp-metric"><span>Angemeldete Teilnehmende</span><strong>${active.length}</strong></article>
+        <article class="camp-metric"><span>Bezahlt</span><strong>${paid.length}</strong></article>
+        <article class="camp-metric"><span>Offene Beiträge</span><strong>${active.length - paid.length}</strong></article>
+        <article class="camp-metric"><span>Heute auf dem Platz</span><strong>${attendance.summary.presentCount}</strong></article>
+        <article class="camp-metric"><span>Einnahmen (Ist)</span><strong>${money(finances.summary.actualIncomeCents / 100)}</strong></article>
+        <article class="camp-metric"><span>Ausgaben</span><strong>${money(finances.summary.manualExpenseCents / 100)}</strong></article>
+        <article class="camp-metric"><span>Saldo</span><strong>${money(finances.summary.balanceCents / 100)}</strong></article>
+      </section>
+      <details class="camp-settings"><summary>Camp-Stammdaten und Verwaltung</summary>
+        <div class="actions">
+          <button class="button edit-camp">Camp bearbeiten</button>
+          <button class="button logo-camp">Logo hochladen</button>
+          <button class="button danger delete-camp">Camp löschen</button>
+        </div>
+      </details>
+    </section>`;
+  wireCampMenu(campId, "overview");
+  document.querySelector(".edit-camp").addEventListener("click", () => renderCampForm(camp));
+  document.querySelector(".logo-camp").addEventListener("click", () => uploadLogo(campId));
+  document.querySelector(".delete-camp").addEventListener("click", () => deleteCamp(campId));
+}
+
+async function renderParticipants(search = "") {
+  const result = await api(`/api/participants${search ? `?search=${encodeURIComponent(search)}` : ""}`);
+  appRoot.innerHTML = `
+    <section class="page-heading"><div><h1>Teilnehmer-Pool</h1><p class="muted">Personenprofile und Trainer verwalten.</p></div>
+      <button class="button primary" id="new-participant">Person anlegen</button></section>
+    <form id="participant-search" class="toolbar"><input aria-label="Teilnehmer suchen" name="search" placeholder="Nach Vor- oder Nachname suchen" value="${escapeHtml(search)}" style="max-width:340px">
+      <button class="button" type="submit">Suchen</button></form>
+    ${result.participants.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Geburtsdatum</th><th>Mitglied</th><th>Trainer</th><th>Kontakt</th><th>Aktionen</th></tr></thead><tbody>
+      ${result.participants.map((person) => `<tr>
+        <td><button class="text-link participant-detail" data-id="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</button></td>
+        <td>${date(person.birthDate)}</td><td>${person.isMember ? "Ja" : "Nein"}</td><td>${person.isCoach ? "Ja" : "Nein"}</td>
+        <td>${escapeHtml(person.email || person.phone || "–")}</td>
+        <td><div class="actions"><button class="button edit-participant" data-id="${person.id}">Bearbeiten</button><button class="button danger delete-participant" data-id="${person.id}">Löschen</button></div></td>
+      </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine Personen gefunden.</div>`}`;
+  document.querySelector("#new-participant").addEventListener("click", () => renderParticipantForm());
+  document.querySelector("#participant-search").addEventListener("submit", (event) => {
+    event.preventDefault();
+    renderParticipants(new FormData(event.currentTarget).get("search").toString().trim());
+  });
+  document.querySelectorAll(".edit-participant").forEach((button) => button.addEventListener("click", async () => {
+    const { participant } = await api(`/api/participants/${button.dataset.id}`);
+    renderParticipantForm(participant);
+  }));
+  document.querySelectorAll(".delete-participant").forEach((button) => button.addEventListener("click", () => deleteParticipant(button.dataset.id)));
+  document.querySelectorAll(".participant-detail").forEach((button) => button.addEventListener("click", () => renderParticipantDetail(button.dataset.id)));
+}
+
+function renderParticipantForm(person = null, returnToCamp = null) {
+  const value = (key) => escapeHtml(person?.[key] ?? "");
+  appRoot.innerHTML = `
+    <section class="panel form-card"><h1>${person ? "Person bearbeiten" : "Person anlegen"}</h1>
+      <form id="participant-form"><div class="form-grid">
+        <div class="field"><label for="firstName">Vorname</label><input id="firstName" name="firstName" required maxlength="80" value="${value("firstName")}"></div>
+        <div class="field"><label for="lastName">Nachname</label><input id="lastName" name="lastName" required maxlength="80" value="${value("lastName")}"></div>
+        <div class="field"><label for="birthDate">Geburtsdatum</label><input id="birthDate" name="birthDate" type="date" required value="${value("birthDate")}"></div>
+        <div class="field"><label for="email">E-Mail</label><input id="email" name="email" type="email" maxlength="254" value="${value("email")}"></div>
+        <div class="field"><label for="phone">Telefon</label><input id="phone" name="phone" maxlength="40" value="${value("phone")}"></div>
+        <div class="field"><label for="emergencyPhone">Notfalltelefon</label><input id="emergencyPhone" name="emergencyPhone" maxlength="40" value="${value("emergencyPhone")}"></div>
+        <div class="field full"><label for="address">Adresse</label><input id="address" name="address" maxlength="250" value="${value("address")}"></div>
+        <label class="check-field field"><input type="checkbox" name="isMember" ${person?.isMember ? "checked" : ""}> Vereinsmitglied</label>
+        <label class="check-field field"><input type="checkbox" name="isCoach" ${person?.isCoach ? "checked" : ""}> Trainer/in</label>
+        <div class="field full"><label for="allergies">Allergien</label><textarea id="allergies" name="allergies" maxlength="2000">${value("allergies")}</textarea></div>
+        <div class="field full"><label for="foodNotes">Essenshinweise</label><textarea id="foodNotes" name="foodNotes" maxlength="2000">${value("foodNotes")}</textarea></div>
+        <div class="field full"><label for="notes">Anmerkungen</label><textarea id="notes" name="notes" maxlength="5000">${value("notes")}</textarea></div>
+      </div><div class="form-actions"><button class="button" type="button" id="cancel">Abbrechen</button><button class="button primary" type="submit">Speichern</button></div></form>
+    </section>`;
+  document.querySelector("#cancel").addEventListener("click", () => renderParticipants());
+  document.querySelector("#participant-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const body = Object.fromEntries(form.entries());
+    body.isMember = form.has("isMember");
+    body.isCoach = form.has("isCoach");
+    try {
+      await api(person ? `/api/participants/${person.id}` : "/api/participants", {
+        method: person ? "PUT" : "POST",
+        body: JSON.stringify(body)
+      });
+      showNotice(person ? "Teilnehmerprofil gespeichert." : "Teilnehmerprofil angelegt.");
+      if (returnToCamp) await renderCampRegistrations(returnToCamp);
+      else await renderParticipants();
+    } catch (error) { showNotice(error.message, true); }
+  });
+}
+
+async function renderParticipantDetail(id) {
+  const { participant, logs, registrations, groupMemberships, badgeResults, documents } = await api(`/api/participants/${id}`);
+  const today = localDateValue();
+  appRoot.innerHTML = `
+    <section class="page-heading"><div><h1>${escapeHtml(participant.firstName)} ${escapeHtml(participant.lastName)}</h1><p class="muted">Teilnehmerakte</p></div>
+      <div class="actions"><button class="button" id="edit-person">Bearbeiten</button><button class="button" id="back">Zurück</button></div></section>
+    <section class="grid">
+      <article class="card"><h2>Kontaktdaten</h2><p>${escapeHtml(participant.address || "Keine Adresse")}</p><p>${escapeHtml(participant.email || "Keine E-Mail")} · ${escapeHtml(participant.phone || "Kein Telefon")}</p><p>Notfall: ${escapeHtml(participant.emergencyPhone || "–")}</p></article>
+      <article class="card"><h2>Profil</h2><p>Geburtsdatum: ${date(participant.birthDate)}</p><p>Mitglied: ${participant.isMember ? "Ja" : "Nein"} · Trainer/in: ${participant.isCoach ? "Ja" : "Nein"}</p><p>Allergien: ${escapeHtml(participant.allergies || "Keine angegeben")}</p><p>Essenshinweise: ${escapeHtml(participant.foodNotes || "Keine")}</p><p>Anmerkungen: ${escapeHtml(participant.notes || "Keine")}</p></article>
+    </section>
+    <section class="toolbar"><h2>Camp-Historie</h2></section>
+    ${registrations.length ? `<div class="table-wrap"><table><thead><tr><th>Camp</th><th>Angemeldet</th><th>Status</th><th>Zahlung</th><th>Skill</th><th>Trikot</th><th>Lieblingsposition</th><th>Gebühr</th><th>Aktion</th></tr></thead><tbody>
+      ${registrations.map((row) => `<tr><td>${escapeHtml(row.campTitle)}</td><td>${date(String(row.registeredAt).slice(0, 10))}</td>
+        <td>${row.status === "registered" ? "Angemeldet" : "Abgemeldet"}</td>
+        <td>${row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</td>
+        <td>${row.skill}</td><td>${escapeHtml(row.shirtSize || "–")}</td><td>${escapeHtml(row.position || "–")}</td><td>${money(row.feeCents / 100)}</td>
+        <td><button class="button edit-registration" data-id="${row.id}">Bearbeiten</button></td></tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine Camp-Anmeldungen.</div>`}
+    <section class="toolbar"><h2>Gruppenzugehörigkeiten</h2></section>
+    ${groupMemberships.length ? `<div class="table-wrap"><table><thead><tr><th>Status</th><th>Camp</th><th>Gruppierung</th><th>Team</th><th>Eventdatum</th></tr></thead><tbody>
+      ${groupMemberships.map((group) => {
+        const active = group.registrationStatus === "registered" && group.campEndsOn >= today;
+        return `<tr><td>${active ? "Aktuell" : "Ehemalig"}</td><td>${escapeHtml(group.campTitle)}</td><td>${escapeHtml(group.sessionName)}</td><td>${escapeHtml(group.teamName)}</td><td>${date(group.eventDate)}</td></tr>`;
+      }).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine gespeicherten Gruppenzugehörigkeiten.</div>`}
+    <section class="toolbar"><div><h2>Abzeichen / Fußballprüfungen</h2><p class="muted">DFB-Punkteschwellen werden nach Alter am Prüfungstag berechnet; neutrale Events dokumentieren individuelle Stationspunkte.</p></div>
+      <button class="button primary" id="new-badge">Ergebnis erfassen</button></section>
+    ${badgeResults.length ? `<div class="table-wrap"><table><thead><tr><th>Prüfung</th><th>Camp</th><th>Datum</th><th>Stationen</th><th>Gesamt</th><th>Stufe</th><th>Aktionen</th></tr></thead><tbody>
+      ${badgeResults.map((badge) => `<tr><td>${escapeHtml(badge.eventName)}</td><td>${escapeHtml(badge.campTitle)}</td><td>${date(badge.eventDate)}</td>
+        <td>${badge.stations.map((station, index) => `${escapeHtml(station.name)}: ${badge.scores[index] ?? 0}/${station.maxScore}`).join("<br>")}</td>
+        <td>${badge.totalScore}</td><td>${escapeHtml(badge.level)}</td><td><div class="actions">
+          ${badge.type === "neutral" ? "" : `<button class="button edit-badge" data-id="${badge.id}">Bearbeiten</button>`}
+          <button class="button danger delete-badge" data-id="${badge.id}">Löschen</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine Prüfungsergebnisse erfasst.</div>`}
+    <div id="badge-editor"></div>
+    <section class="toolbar"><div><h2>Dokumente</h2><p class="muted">Vertraulich und nur nach Anmeldung abrufbar. PDF, JPEG, PNG und GIF, maximal 10 MB je Datei.</p></div></section>
+    <form id="participant-document-form" class="panel"><div class="form-grid">
+      <div class="field"><label for="document-type">Dokumenttyp</label><input id="document-type" name="documentType" maxlength="80" required placeholder="z. B. Anmeldeformular, Foto"></div>
+      <div class="field"><label for="document-registration">Camp-Anmeldung (optional)</label><select id="document-registration" name="registrationId"><option value="">Nicht zuordnen</option>
+        ${registrations.map((registration) => `<option value="${registration.id}">${escapeHtml(registration.campTitle)} · ${date(String(registration.registeredAt).slice(0, 10))}</option>`).join("")}
+      </select></div>
+      <div class="field"><label for="participant-document">Datei</label><input id="participant-document" name="document" type="file" accept="application/pdf,image/jpeg,image/png,image/gif" required></div>
+    </div><div class="form-actions"><button class="button primary" type="submit">Dokument hochladen</button></div></form>
+    ${documents.length ? `<div class="table-wrap"><table><thead><tr><th>Datei</th><th>Dokumenttyp</th><th>Camp</th><th>Hochgeladen</th><th>Aktion</th></tr></thead><tbody>
+      ${documents.map((document) => {
+        const registration = registrations.find((row) => row.id === document.registrationId);
+        const contentUrl = `/api/participants/${id}/documents/${document.id}/content`;
+        return `<tr><td><a href="${contentUrl}" target="_blank" rel="noopener noreferrer">${escapeHtml(document.originalName)}</a></td>
+          <td>${escapeHtml(document.documentType)}</td><td>${escapeHtml(registration?.campTitle ?? "–")}</td>
+          <td>${dateTime(document.uploadedAt)}</td>
+          <td><div class="actions"><a class="button" href="${contentUrl}" download>Herunterladen</a><button class="button danger delete-document" data-id="${document.id}">Löschen</button></div></td></tr>`;
+      }).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine Dokumente gespeichert.</div>`}
+    <section class="toolbar"><h2>Chronik</h2></section>
+    <div class="panel">${logs.length ? logs.map((log) => `<p>${escapeHtml(log.event)} · ${escapeHtml(log.detail)} <span class="muted">${dateTime(log.occurredAt)}</span></p>`).join("") : "Noch keine Ereignisse."}</div>`;
+  document.querySelector("#back").addEventListener("click", () => renderParticipants());
+  document.querySelector("#edit-person").addEventListener("click", () => renderParticipantForm(participant));
+  document.querySelectorAll(".edit-registration").forEach((button) => button.addEventListener("click", () => {
+    const registration = registrations.find((row) => row.id === button.dataset.id);
+    renderRegistrationEditor(registration, () => renderParticipantDetail(id));
+  }));
+  document.querySelector("#new-badge").addEventListener("click", () => renderBadgeEditor(id, registrations));
+  document.querySelectorAll(".edit-badge").forEach((button) => button.addEventListener("click", () => {
+    renderBadgeEditor(id, registrations, badgeResults.find((badge) => badge.id === button.dataset.id));
+  }));
+  document.querySelectorAll(".delete-badge").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Dieses Prüfungsergebnis wirklich löschen?")) return;
+    try {
+      await api(`/api/participants/${id}/badges/${button.dataset.id}`, { method: "DELETE" });
+      showNotice("Prüfungsergebnis gelöscht.");
+      await renderParticipantDetail(id);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  document.querySelector("#participant-document-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const file = form.get("document");
+    if (!(file instanceof File) || !file.size) {
+      showNotice("Bitte eine PDF- oder Bilddatei auswählen.", true);
+      return;
+    }
+    const body = new FormData();
+    body.append("document", file);
+    body.append("documentType", form.get("documentType").toString());
+    body.append("registrationId", form.get("registrationId").toString());
+    try {
+      await api(`/api/participants/${id}/documents`, { method: "POST", body });
+      showNotice("Teilnehmerdokument gespeichert.");
+      await renderParticipantDetail(id);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelectorAll(".delete-document").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Dieses Teilnehmerdokument und die lokale Datei wirklich löschen?")) return;
+    try {
+      await api(`/api/participants/${id}/documents/${button.dataset.id}`, { method: "DELETE" });
+      showNotice("Teilnehmerdokument gelöscht.");
+      await renderParticipantDetail(id);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+}
+
+function renderRegistrationEditor(registration, onSaved) {
+  const paid = registration.paymentStatus === "paid";
+  appRoot.querySelector("#registration-editor")?.remove();
+  const editor = document.createElement("section");
+  editor.id = "registration-editor";
+  editor.className = "panel form-card";
+  editor.innerHTML = `
+    <h2>Anmeldung für ${escapeHtml(registration.campTitle)} bearbeiten</h2>
+    <form id="registration-details-form"><div class="form-grid">
+      <div class="field"><label for="registration-skill">Fester Skill (1–10)</label><input id="registration-skill" name="skill" type="number" min="1" max="10" step="1" required value="${registration.skill}"></div>
+      <div class="field"><label for="registration-position">Lieblingsposition</label><input id="registration-position" name="position" maxlength="80" value="${escapeHtml(registration.position)}" placeholder="z. B. Torwart, Abwehr, Mittelfeld"></div>
+      <div class="field"><label for="registration-shirt-size">Shirtgröße</label><input id="registration-shirt-size" name="shirtSize" maxlength="20" value="${escapeHtml(registration.shirtSize)}"></div>
+      <div class="field"><label for="registration-payment-status">Zahlungsstatus</label><select id="registration-payment-status" name="paymentStatus"><option value="open" ${paid ? "" : "selected"}>Offen</option><option value="paid" ${paid ? "selected" : ""}>Bezahlt</option></select></div>
+      <div class="field"><label for="registration-paid-on">Bezahlt am</label><input id="registration-paid-on" name="paidOn" type="date" value="${escapeHtml(registration.paidAt?.slice(0, 10) ?? "")}" ${paid ? "required" : "disabled"}></div>
+      <div class="field full"><label for="registration-allergies">Campbezogene Allergien</label><textarea id="registration-allergies" name="allergies" maxlength="2000">${escapeHtml(registration.allergies)}</textarea></div>
+      <div class="field full"><label for="registration-notes">Campbezogene Anmerkungen</label><textarea id="registration-notes" name="notes" maxlength="5000">${escapeHtml(registration.notes)}</textarea></div>
+    </div><div class="form-actions"><button type="button" class="button" id="cancel-registration-edit">Abbrechen</button><button class="button primary" type="submit">Änderungen speichern</button></div></form>`;
+  appRoot.append(editor);
+  editor.querySelector("#cancel-registration-edit").addEventListener("click", () => editor.remove());
+  const paymentStatus = editor.querySelector("#registration-payment-status");
+  const paidOn = editor.querySelector("#registration-paid-on");
+  paymentStatus.addEventListener("change", () => {
+    const isPaid = paymentStatus.value === "paid";
+    paidOn.disabled = !isPaid;
+    paidOn.required = isPaid;
+    if (!isPaid) paidOn.value = "";
+  });
+  editor.querySelector("#registration-details-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      await api(`/api/registrations/${registration.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          skill: Number(form.get("skill")),
+          shirtSize: form.get("shirtSize").toString(),
+          position: form.get("position").toString(),
+          allergies: form.get("allergies").toString(),
+          notes: form.get("notes").toString(),
+          paymentStatus: form.get("paymentStatus"),
+          paidOn: form.get("paymentStatus") === "paid" ? form.get("paidOn").toString() : ""
+        })
+      });
+      showNotice("Camp-Anmeldung aktualisiert.");
+      await onSaved();
+    } catch (error) { showNotice(error.message, true); }
+  });
+  editor.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function renderBadgeEditor(participantId, registrations, badge = null) {
+  const campOptions = [...new Map(registrations.map((registration) => [registration.campId, registration])).values()];
+  const editor = document.querySelector("#badge-editor");
+  if (!campOptions.length) {
+    showNotice("Für ein Abzeichenergebnis muss die Person mindestens einem Camp zugeordnet sein.", true);
+    return;
+  }
+  editor.innerHTML = `
+    <section class="panel form-card"><h3>${badge ? "Prüfungsergebnis bearbeiten" : "Prüfungsergebnis erfassen"}</h3>
+      <form id="badge-form"><input type="hidden" name="badgeId" value="${badge?.id ?? ""}"><div class="form-grid">
+        <div class="field"><label for="badge-camp">Camp</label><select id="badge-camp" name="campId" required>
+          ${campOptions.map((camp) => `<option value="${camp.campId}" ${badge?.campId === camp.campId ? "selected" : ""}>${escapeHtml(camp.campTitle)}</option>`).join("")}
+        </select></div>
+        <div class="field"><label for="badge-event-name">Prüfung / Event</label><input id="badge-event-name" name="eventName" maxlength="120" required value="${escapeHtml(badge?.eventName ?? "")}" placeholder="z. B. DFB-Fußballabzeichen"></div>
+        <div class="field"><label for="badge-event-date">Prüfungsdatum</label><input id="badge-event-date" name="eventDate" type="date" required value="${escapeHtml(badge?.eventDate ?? "")}"></div>
+        ${[
+          ["dribbling", "Dribbeln"], ["shortPass", "Kurzpass"], ["heading", "Kopfball"],
+          ["crossing", "Flanke"], ["penalty", "Elfmeter"]
+        ].map(([key, label]) => `<div class="field"><label for="badge-${key}">${label} (0–60)</label><input id="badge-${key}" name="${key}" type="number" min="0" max="60" step="1" required value="${badge?.[key] ?? 0}"></div>`).join("")}
+      </div><p class="muted">DFB-Stufenschwellen gemäß Camp-Vorgabe: bis 13 Jahre 130/180/230, 14–16 Jahre 140/190/240, ab 17 Jahre 150/200/250 Punkte (Bronze/Silber/Gold).</p>
+      <div class="form-actions"><button type="button" class="button" id="cancel-badge-edit">Abbrechen</button><button class="button primary" type="submit">Ergebnis speichern</button></div></form>
+    </section>`;
+  editor.querySelector("#cancel-badge-edit").addEventListener("click", () => { editor.innerHTML = ""; });
+  editor.querySelector("#badge-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const body = {
+      campId: form.get("campId"),
+      eventName: form.get("eventName").toString(),
+      eventDate: form.get("eventDate").toString(),
+      dribbling: Number(form.get("dribbling")),
+      shortPass: Number(form.get("shortPass")),
+      heading: Number(form.get("heading")),
+      crossing: Number(form.get("crossing")),
+      penalty: Number(form.get("penalty"))
+    };
+    const badgeId = form.get("badgeId").toString();
+    try {
+      const saved = await api(badgeId
+        ? `/api/participants/${participantId}/badges/${badgeId}`
+        : `/api/participants/${participantId}/badges`, {
+        method: badgeId ? "PUT" : "POST",
+        body: JSON.stringify(body)
+      });
+      showNotice(`Prüfungsergebnis gespeichert: ${saved.totalScore} Punkte, ${saved.level}.`);
+      await renderParticipantDetail(participantId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  editor.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function renderCampRegistrations(campId) {
+  const camp = camps.find((item) => item.id === campId);
+  if (!camp) return leaveCamp();
+  const [result, pool] = await Promise.all([
+    api(`/api/camps/${campId}/registrations`),
+    api("/api/participants")
+  ]);
+  const active = result.registrations.filter((row) => row.status === "registered");
+  const already = new Set(active.map((row) => row.participantId));
+  const available = pool.participants.filter((person) => !already.has(person.id));
+  const paidCents = active.filter((row) => row.paymentStatus === "paid").reduce((sum, row) => sum + row.feeCents, 0);
+  let registrationSearch = "";
+  let registrationSort = "name";
+  let registrationDirection = 1;
+  const ageAtCampStart = (birthDate) => {
+    const [birthYear, birthMonth, birthDay] = birthDate.split("-").map(Number);
+    const [campYear, campMonth, campDay] = camp.startsOn.split("-").map(Number);
+    return campYear - birthYear - (campMonth < birthMonth || (campMonth === birthMonth && campDay < birthDay) ? 1 : 0);
+  };
+  const visibleRegistrations = () => result.registrations
+    .filter((row) => !registrationSearch || [
+      row.firstName, row.lastName, row.position, row.shirtSize, row.email, row.phone,
+      row.emergencyPhone, row.allergies, row.profileAllergies, row.foodNotes,
+      row.profileNotes, row.notes, row.bestBadgeLevel
+    ].some((value) => String(value ?? "").toLocaleLowerCase("de-DE").includes(registrationSearch.toLocaleLowerCase("de-DE"))))
+    .sort((left, right) => {
+      let comparison = 0;
+      if (registrationSort === "name") {
+        comparison = `${left.lastName} ${left.firstName}`.localeCompare(`${right.lastName} ${right.firstName}`, "de", { sensitivity: "base" });
+      } else if (registrationSort === "age") comparison = ageAtCampStart(left.birthDate) - ageAtCampStart(right.birthDate);
+      else if (registrationSort === "registeredAt") comparison = String(left.registeredAt).localeCompare(String(right.registeredAt));
+      else if (registrationSort === "membership") comparison = left.isMemberAtRegistration - right.isMemberAtRegistration;
+      else if (registrationSort === "payment") comparison = left.paymentStatus.localeCompare(right.paymentStatus);
+      else if (registrationSort === "skill") comparison = left.skill - right.skill;
+      else if (registrationSort === "badge") comparison = (left.bestBadgeScore ?? -1) - (right.bestBadgeScore ?? -1);
+      else if (registrationSort === "shirtSize") comparison = left.shirtSize.localeCompare(right.shirtSize, "de", { sensitivity: "base" });
+      else if (registrationSort === "position") comparison = left.position.localeCompare(right.position, "de", { sensitivity: "base" });
+      return comparison * registrationDirection;
+    });
+  appRoot.innerHTML = `
+    ${campMenuMarkup(camp, "participants")}
+    <section class="camp-content camp-module-content">
+    <section class="page-heading"><div><h2>Teilnehmende</h2><p class="muted">Anmeldungen, Gebühren und Zahlungsstatus dieses Camps.</p></div></section>
+    <section class="grid">
+      <article class="card"><div class="muted">Angemeldet</div><div class="metric">${active.length}</div></article>
+      <article class="card"><div class="muted">Bezahlte Beiträge</div><div class="metric">${active.filter((row) => row.paymentStatus === "paid").length}</div></article>
+      <article class="card"><div class="muted">Offene Beiträge</div><div class="metric">${active.filter((row) => row.paymentStatus === "open").length}</div></article>
+      <article class="card"><div class="muted">Einnahmen (Ist)</div><div class="metric">${money(paidCents / 100)}</div></article>
+    </section>
+    <section class="toolbar"><h2>Neue Anmeldung</h2></section>
+    ${available.length ? `<form id="registration-form" class="panel actions"><label for="participant-select">Teilnehmerprofil</label><select id="participant-select" name="participantId" required>
+      <option value="">Bitte auswählen</option>${available.map((person) => `<option value="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}${person.isMember ? " · Mitglied" : ""}</option>`).join("")}
+      </select><button class="button primary" type="submit">Anmelden</button><button class="button" type="button" id="new-from-camp">Neue Person anlegen</button></form>` : `<div class="panel empty">Alle Personen im Pool sind bereits angemeldet oder der Teilnehmer-Pool ist leer.</div>`}
+    <section class="toolbar"><h2>Anmeldungen</h2>
+      <a class="button" href="/api/camps/${campId}/registrations/export.csv" download>Teilnehmerliste als CSV exportieren</a></section>
+    <section class="panel toolbar registration-list-controls" aria-label="Teilnehmerliste filtern und sortieren">
+      <label class="field">Suche
+        <input id="registration-search" type="search" placeholder="Name, Position, Kontakt oder Hinweis" autocomplete="off">
+      </label>
+      <label class="field">Sortieren nach
+        <select id="registration-sort">
+          <option value="name">Name</option><option value="age">Alter</option><option value="registeredAt">Anmeldedatum</option>
+          <option value="membership">Mitgliedschaft</option><option value="payment">Zahlungsstatus</option>
+          <option value="skill">Skill</option><option value="badge">Abzeichenergebnis</option>
+          <option value="shirtSize">Trikotgröße</option><option value="position">Lieblingsposition</option>
+        </select>
+      </label>
+      <button class="button" id="registration-sort-direction" type="button">Aufsteigend</button>
+    </section>
+    <div class="table-wrap"><table><thead><tr><th>Name</th><th>Alter</th><th>Mitglied (Anmeldung)</th><th>Skill</th><th>Abzeichen</th><th>Shirt</th><th>Lieblingsposition</th><th>Gebühr</th><th>Anmeldedatum</th><th>Zahlung</th><th>Aktionen</th></tr></thead>
+      <tbody id="camp-registration-rows"></tbody></table></div>
+    </section>`;
+  wireCampMenu(campId, "participants");
+    const registrationRows = document.querySelector("#camp-registration-rows");
+    const updateRegistrationRows = () => {
+      const rows = visibleRegistrations();
+      registrationRows.innerHTML = rows.length ? rows.map((row) => `<tr class="${row.status === "cancelled" ? "muted" : ""}">
+        <td>${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</td><td>${ageAtCampStart(row.birthDate)}</td>
+        <td>${row.isMemberAtRegistration ? "Ja" : "Nein"}</td><td>${row.skill}</td>
+        <td>${row.bestBadgeScore === null ? "–" : `${row.bestBadgeScore} · ${escapeHtml(row.bestBadgeLevel)}`}</td>
+        <td>${escapeHtml(row.shirtSize || "–")}</td><td>${escapeHtml(row.position || "–")}</td><td>${money(row.feeCents / 100)}</td>
+        <td>${date(String(row.registeredAt).slice(0, 10))}</td>
+        <td>${row.status === "cancelled" ? "Abgemeldet" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</td>
+        <td><div class="actions"><button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
+          ${row.status === "registered" ? `<button class="button payment-toggle" data-id="${row.id}" data-paid="${row.paymentStatus === "paid"}">${row.paymentStatus === "paid" ? "Zahlung zurücksetzen" : "Als bezahlt markieren"}</button><button class="button danger cancel-registration" data-id="${row.id}">Abmelden</button>` : `<button class="button danger delete-cancelled-registration" data-id="${row.id}">Anmeldung entfernen</button>`}</div></td>
+      </tr>`).join("") : `<tr><td colspan="11">${result.registrations.length ? "Keine passenden Anmeldungen gefunden." : "Noch keine Anmeldungen für dieses Camp."}</td></tr>`;
+      document.querySelectorAll(".edit-camp-registration").forEach((button) => button.addEventListener("click", () => {
+        const registration = result.registrations.find((row) => row.id === button.dataset.id);
+        renderRegistrationEditor(registration, () => renderCampRegistrations(campId));
+      }));
+      document.querySelectorAll(".payment-toggle").forEach((button) => button.addEventListener("click", async () => {
+        try {
+          await api(`/api/registrations/${button.dataset.id}/payment`, {
+            method: "PATCH", body: JSON.stringify({ paid: button.dataset.paid !== "true" })
+          });
+          showNotice(button.dataset.paid === "true" ? "Zahlung wieder auf offen gesetzt." : "Zahlung als bezahlt gespeichert.");
+          await renderCampRegistrations(campId);
+        } catch (error) { showNotice(error.message, true); }
+      }));
+      document.querySelectorAll(".cancel-registration").forEach((button) => button.addEventListener("click", async () => {
+        if (!window.confirm("Person wirklich aus diesem Camp abmelden? Das Teilnehmerprofil bleibt erhalten.")) return;
+        try {
+          await api(`/api/registrations/${button.dataset.id}/cancel`, { method: "POST", body: "{}" });
+          showNotice("Person wurde abgemeldet.");
+          await renderCampRegistrations(campId);
+        } catch (error) { showNotice(error.message, true); }
+      }));
+      document.querySelectorAll(".delete-cancelled-registration").forEach((button) => button.addEventListener("click", async () => {
+        if (!window.confirm("Diese abgemeldete Camp-Anmeldung wirklich entfernen? Das Teilnehmerprofil bleibt bestehen. Bezahlte Gebühren und verknüpfte Anwesenheits-, Gruppen- oder Turnierhistorie werden geschützt.")) return;
+        try {
+          await api(`/api/registrations/${button.dataset.id}`, { method: "DELETE" });
+          showNotice("Camp-Anmeldung entfernt. Das Teilnehmerprofil bleibt erhalten.");
+          await renderCampRegistrations(campId);
+        } catch (error) { showNotice(error.message, true); }
+      }));
+    };
+    updateRegistrationRows();
+    document.querySelector("#registration-search").addEventListener("input", (event) => {
+      registrationSearch = event.currentTarget.value.trim();
+      updateRegistrationRows();
+    });
+    document.querySelector("#registration-sort").addEventListener("change", (event) => {
+      registrationSort = event.currentTarget.value;
+      updateRegistrationRows();
+    });
+    document.querySelector("#registration-sort-direction").addEventListener("click", (event) => {
+      registrationDirection *= -1;
+      event.currentTarget.textContent = registrationDirection === 1 ? "Aufsteigend" : "Absteigend";
+      updateRegistrationRows();
+    });
+    document.querySelector("#registration-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const participantId = new FormData(event.currentTarget).get("participantId");
+    try {
+      await api(`/api/camps/${campId}/registrations`, { method: "POST", body: JSON.stringify({ participantId }) });
+      showNotice("Teilnehmer zum Camp angemeldet.");
+      await renderCampRegistrations(campId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelector("#new-from-camp")?.addEventListener("click", () => renderParticipantForm(null, campId));
+}
+
+async function renderCampAttendance(campId, selectedDate = null) {
+  const camp = camps.find((item) => item.id === campId) ?? (await api(`/api/camps/${campId}`)).camp;
+  const day = selectedDate ?? campDayOrStart(camp);
+  const result = await api(`/api/camps/${campId}/attendance?date=${encodeURIComponent(day)}`);
+  const stateLabels = {
+    expected: "Noch nicht eingecheckt",
+    present: "Auf dem Platz",
+    absent: "Abwesend",
+    checked_out: "Abgemeldet"
+  };
+  const eventLabels = { check_in: "Eingecheckt", check_out: "Abgemeldet", absence: "Abwesenheit erfasst" };
+  appRoot.innerHTML = `
+    ${campMenuMarkup(camp, "attendance")}
+    <section class="camp-content camp-module-content">
+      <section class="page-heading"><div><h2>Anwesenheit</h2>
+        <p class="muted">Tägliche An- und Abmeldungen. Nur aktuell eingecheckte Kinder stehen für Gruppeneinteilungen und neue Abzeichenergebnisse zur Verfügung.</p></div>
+        <label class="field attendance-date-picker">Camptag
+          <input id="attendance-date" type="date" min="${escapeHtml(camp.startsOn)}" max="${escapeHtml(camp.endsOn)}" value="${escapeHtml(day)}">
+        </label>
+      </section>
+      <section class="camp-metrics" aria-label="Anwesenheitsübersicht">
+        <article class="camp-metric"><span>Für diesen Tag angemeldet</span><strong>${result.summary.registeredCount}</strong></article>
+        <article class="camp-metric"><span>Derzeit auf dem Platz</span><strong>${result.summary.presentCount}</strong></article>
+        <article class="camp-metric"><span>Noch erwartet</span><strong>${result.summary.expectedCount}</strong></article>
+        <article class="camp-metric"><span>Abwesenheit</span><strong>${result.summary.absentCount}</strong></article>
+        <article class="camp-metric"><span>Abgemeldet</span><strong>${result.summary.checkedOutCount}</strong></article>
+      </section>
+      ${result.participants.length ? `<div class="table-wrap"><table class="attendance-roster"><thead><tr>
+        <th>Kind</th><th>Notfalltelefon</th><th>Status</th><th>Letzter Eintrag</th><th>Aktion</th><th>Verlauf</th>
+      </tr></thead><tbody>
+        ${result.participants.map((person) => `<tr>
+          <td><strong>${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</strong></td>
+          <td>${escapeHtml(person.emergencyPhone || "–")}</td>
+          <td><span class="attendance-state attendance-state-${person.state}">${stateLabels[person.state]}</span></td>
+          <td>${person.lastRecordedAt ? `${eventLabels[person.lastEventType]} · ${dateTime(person.lastRecordedAt)}${person.lastReason ? `<br><span class="muted">${escapeHtml(person.lastReason)}</span>` : ""}` : "Noch kein Eintrag"}</td>
+          <td><div class="actions">
+            ${person.state === "present"
+              ? `<button class="button" data-attendance-action="checkOut" data-registration-id="${person.registrationId}">Abmelden</button>
+                 <button class="button" data-attendance-action="absence" data-registration-id="${person.registrationId}">Abwesenheit</button>`
+              : `<button class="button primary" data-attendance-action="checkIn" data-registration-id="${person.registrationId}">${person.state === "expected" ? "Einchecken" : "Wieder einchecken"}</button>
+                 ${person.state === "expected" ? `<button class="button" data-attendance-action="absence" data-registration-id="${person.registrationId}">Abwesenheit</button>` : ""}`}
+          </div></td>
+          <td><details class="attendance-history"><summary>Verlauf (${person.events.length})</summary>
+            ${person.events.length ? `<ol>${person.events.map((entry) => `<li>${eventLabels[entry.type]} · ${dateTime(entry.recordedAt)}${entry.reason ? ` — ${escapeHtml(entry.reason)}` : ""}</li>`).join("")}</ol>` : `<p class="muted">Noch keine Ereignisse.</p>`}
+          </details></td>
+        </tr>`).join("")}
+      </tbody></table></div>` : `<div class="panel empty">Für diesen Tag sind keine aktiven Teilnehmenden angemeldet.</div>`}
+    </section>`;
+  wireCampMenu(campId, "attendance");
+  document.querySelector("#attendance-date").addEventListener("change", (event) => {
+    if (event.currentTarget.value) renderCampAttendance(campId, event.currentTarget.value)
+      .catch((error) => showNotice(error.message, true));
+  });
+  document.querySelectorAll("[data-attendance-action]").forEach((button) => button.addEventListener("click", async () => {
+    const action = button.dataset.attendanceAction;
+    const promptText = action === "absence"
+      ? "Grund der Abwesenheit (z. B. Krankheit oder Arzttermin):"
+      : action === "checkOut" ? "Optionaler Hinweis zur Abmeldung:" : "";
+    const reason = promptText ? window.prompt(promptText) : "";
+    if (reason === null) return;
+    try {
+      await api(`/api/camps/${campId}/attendance/${encodeURIComponent(day)}/${button.dataset.registrationId}`, {
+        method: "POST",
+        body: JSON.stringify({ action, reason: reason.trim() })
+      });
+      showNotice(action === "checkIn" ? "Kind eingecheckt."
+        : action === "checkOut" ? "Kind abgemeldet." : "Abwesenheit erfasst.");
+      await renderCampAttendance(campId, day);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+}
+
+async function renderCampFinances(campId, editingId = null) {
+  const camp = camps.find((item) => item.id === campId) ?? (await api(`/api/camps/${campId}`)).camp;
+  const result = await api(`/api/camps/${campId}/finances`);
+  const editing = result.entries.find((entry) => entry.id === editingId) ?? null;
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  appRoot.innerHTML = `
+    ${campMenuMarkup(camp, "finances")}
+    <section class="camp-content camp-module-content">
+      <section class="page-heading"><div><h2>Finanzen</h2>
+        <p class="muted">Bezahlte Teilnahmebeiträge und manuelle Buchungen bleiben getrennt nachvollziehbar. Offene Beiträge zählen nicht zum Ist-Saldo.</p></div></section>
+      <section class="grid" aria-label="Finanzübersicht">
+        <article class="card"><div class="muted">Teilnahmebeiträge (bezahlt)</div><div class="metric">${money(result.summary.paidFeesCents / 100)}</div></article>
+        <article class="card"><div class="muted">Manuelle Einnahmen</div><div class="metric">${money(result.summary.manualIncomeCents / 100)}</div></article>
+        <article class="card"><div class="muted">Einnahmen (Ist)</div><div class="metric">${money(result.summary.actualIncomeCents / 100)}</div></article>
+        <article class="card"><div class="muted">Ausstehend</div><div class="metric">${money(result.summary.outstandingCents / 100)}</div></article>
+        <article class="card"><div class="muted">Ausgaben</div><div class="metric">${money(result.summary.manualExpenseCents / 100)}</div></article>
+        <article class="card"><div class="muted">Saldo</div><div class="metric">${money(result.summary.balanceCents / 100)}</div></article>
+      </section>
+      <form id="finance-form" class="panel form-card">
+        <h3>${editing ? "Buchung bearbeiten" : "Manuelle Buchung erfassen"}</h3>
+        <p class="muted">Teilnahmegebühren werden automatisch aus den Zahlungen berechnet und hier nicht manuell eingetragen.</p>
+        <div class="grid">
+          <label class="field">Typ
+            <select name="type" required>
+              <option value="income" ${editing?.type === "income" ? "selected" : ""}>Einnahme</option>
+              <option value="expense" ${editing?.type === "expense" ? "selected" : ""}>Ausgabe</option>
+            </select>
+          </label>
+          <label class="field">Betrag (€)
+            <input name="amount" type="number" min="0" max="99999999.99" step="0.01" required
+              value="${editing ? (editing.amountCents / 100).toFixed(2) : ""}">
+          </label>
+          <label class="field">Datum
+            <input name="date" type="date" required value="${escapeHtml(editing?.date ?? today)}">
+          </label>
+          <label class="field">Kategorie
+            <input name="category" type="text" maxlength="80" required placeholder="z. B. Verpflegung"
+              value="${escapeHtml(editing?.category ?? "")}">
+          </label>
+          <label class="field">Beschreibung
+            <input name="description" type="text" maxlength="240" required
+              value="${escapeHtml(editing?.description ?? "")}">
+          </label>
+        </div>
+        <div class="actions">
+          <button class="button primary" type="submit">${editing ? "Änderungen speichern" : "Buchung speichern"}</button>
+          ${editing ? '<button class="button" id="cancel-finance-edit" type="button">Abbrechen</button>' : ""}
+        </div>
+      </form>
+      <section class="toolbar"><h3>Manuelle Buchungen</h3></section>
+      ${result.entries.length ? `<div class="table-wrap"><table><thead><tr><th>Datum</th><th>Typ</th><th>Kategorie</th><th>Beschreibung</th><th>Betrag</th><th>Aktionen</th></tr></thead><tbody>
+        ${result.entries.map((entry) => `<tr>
+          <td>${date(entry.date)}</td><td>${entry.type === "income" ? "Einnahme" : "Ausgabe"}</td>
+          <td>${escapeHtml(entry.category)}</td><td>${escapeHtml(entry.description)}</td>
+          <td>${money(entry.amountCents / 100)}</td>
+          <td><div class="actions"><button class="button edit-finance-entry" data-id="${entry.id}">Bearbeiten</button>
+            <button class="button danger delete-finance-entry" data-id="${entry.id}">Löschen</button></div></td>
+        </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine manuellen Buchungen für dieses Camp.</div>`}
+    </section>`;
+  wireCampMenu(campId, "finances");
+  document.querySelector("#finance-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const payload = {
+      type: form.get("type"),
+      amount: Number(form.get("amount")),
+      date: form.get("date"),
+      category: form.get("category"),
+      description: form.get("description")
+    };
+    try {
+      await api(`/api/camps/${campId}/finances${editing ? `/${editing.id}` : ""}`, {
+        method: editing ? "PUT" : "POST",
+        body: JSON.stringify(payload)
+      });
+      showNotice(editing ? "Buchung aktualisiert." : "Buchung gespeichert.");
+      await renderCampFinances(campId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelector("#cancel-finance-edit")?.addEventListener("click", () => renderCampFinances(campId));
+  document.querySelectorAll(".edit-finance-entry").forEach((button) => button.addEventListener("click", () => {
+    renderCampFinances(campId, button.dataset.id);
+  }));
+  document.querySelectorAll(".delete-finance-entry").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Diese manuelle Buchung wirklich löschen?")) return;
+    try {
+      await api(`/api/camps/${campId}/finances/${button.dataset.id}`, { method: "DELETE" });
+      showNotice("Buchung gelöscht.");
+      await renderCampFinances(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+}
+
+async function renderCampBadges(campId) {
+  let camp = camps.find((item) => item.id === campId);
+  if (!camp) camp = (await api(`/api/camps/${campId}`)).camp;
+  activeCampId = campId;
+  sessionStorage.setItem("activeCampId", campId);
+  const { events } = await api(`/api/camps/${campId}/badge-events`);
+  appRoot.innerHTML = `
+    ${campMenuMarkup(camp, "badges")}
+    <section class="camp-content camp-module-content">
+      <section class="page-heading"><div><h2>Abzeichen / Prüfungs-Events</h2>
+        <p class="muted">DFB-Abzeichen mit fünf festen Stationen oder neutrale Events mit eigenen Stationen anlegen und Ergebnisse als CSV exportieren.</p></div>
+        <a class="button" href="/api/camps/${campId}/badge-results/export.csv">Ergebnisse als CSV exportieren</a></section>
+      <form id="badge-event-create" class="panel"><h3>Prüfungsevent anlegen</h3><div class="form-grid">
+        <div class="field"><label for="badge-event-name">Name</label><input id="badge-event-name" name="name" maxlength="120" required placeholder="z. B. DFB-Fußballabzeichen"></div>
+        <div class="field"><label for="badge-event-date">Prüfungsdatum</label><input id="badge-event-date" name="eventDate" type="date" min="${escapeHtml(camp.startsOn)}" max="${escapeHtml(camp.endsOn)}" value="${escapeHtml(campDayOrStart(camp))}" required></div>
+        <div class="field"><label for="badge-event-type">Eventtyp</label><select id="badge-event-type" name="type">
+          <option value="dfb">DFB-Abzeichen (5 Stationen, je 0–60 Punkte)</option>
+          <option value="neutral">Neutrales Event (1–10 eigene Stationen)</option>
+        </select></div>
+      </div><div id="badge-neutral-stations" hidden>${badgeStationEditorMarkup([{ name: "Station 1", maxScore: 10 }])}</div>
+      <div class="form-actions"><button class="button primary" type="submit">Event anlegen</button></div></form>
+      <section class="toolbar"><h2>Prüfungsevents</h2></section>
+      ${events.length ? events.map((event) => `<article class="panel badge-event" data-event-id="${event.id}">
+        <div class="toolbar"><div><h3>${escapeHtml(event.name)}</h3><p class="muted">${date(event.eventDate)} · ${event.type === "dfb" ? "DFB-Abzeichen" : "Neutrales Event"} · ${event.results.length} Ergebnisse erfasst</p></div></div>
+        ${event.results.length ? `<div class="table-wrap"><table><thead><tr><th>Teilnehmer/in</th>${event.stations.map((station) => `<th>${escapeHtml(station.name)}</th>`).join("")}<th>Gesamt</th><th>Stufe</th><th>Aktionen</th></tr></thead><tbody>
+          ${event.results.map((result) => `<tr><td>${escapeHtml(result.lastName)}, ${escapeHtml(result.firstName)}</td>
+            ${event.stations.map((station, index) => `<td>${result.scores[index] ?? 0}/${station.maxScore}</td>`).join("")}
+            <td>${result.totalScore}</td><td>${escapeHtml(result.level)}</td>
+            <td><div class="actions"><button class="button edit-camp-badge-result" data-event-id="${event.id}" data-result-id="${result.id}">Bearbeiten</button>
+              <button class="button danger delete-camp-badge-result" data-event-id="${event.id}" data-result-id="${result.id}">Löschen</button></div></td>
+          </tr>`).join("")}</tbody></table></div>` : `<p class="empty compact-empty">Für dieses Event sind noch keine Ergebnisse erfasst.</p>`}
+        ${event.candidates.length ? `<form class="badge-event-result-create panel" data-event-id="${event.id}">
+          <h4>Ergebnis hinzufügen</h4><div class="form-grid">
+            <div class="field"><label for="badge-participant-${event.id}">Teilnehmer/in</label><select id="badge-participant-${event.id}" name="participantId" required>
+              <option value="">Bitte auswählen</option>${event.candidates.map((person) => `<option value="${person.participantId}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</option>`).join("")}
+            </select></div>
+            ${event.stations.map((station, index) => `<div class="field"><label for="badge-${event.id}-${index}">${escapeHtml(station.name)} (0–${station.maxScore})</label><input id="badge-${event.id}-${index}" name="score-${index}" type="number" min="0" max="${station.maxScore}" step="1" value="0" required></div>`).join("")}
+          </div><div class="form-actions"><button class="button primary" type="submit">Ergebnis speichern</button></div>
+        </form>` : `<p class="muted">${event.results.length
+          ? "Alle für diesen Tag eingecheckten Teilnehmenden haben ein Ergebnis."
+          : `Noch keine Ergebnisseingabe möglich: Teilnehmende müssen am Prüfungstag (${date(event.eventDate)}) eingecheckt sein. Prüfe das Datum des Events und die Anwesenheit.`}</p>`}
+      </article>`).join("") : `<div class="panel empty">Noch keine Prüfungsevents für dieses Camp angelegt.</div>`}
+      <div id="camp-badge-result-editor"></div>
+    </section>`;
+  wireCampMenu(campId, "badges");
+  const eventType = document.querySelector("#badge-event-type");
+  const stationEditor = document.querySelector("#badge-neutral-stations");
+  eventType.addEventListener("change", () => { stationEditor.hidden = eventType.value !== "neutral"; });
+  stationEditor.addEventListener("click", (event) => {
+    if (!event.target.closest(".add-badge-station") && !event.target.closest(".remove-badge-station")) return;
+    const rows = [...stationEditor.querySelectorAll(".badge-station-row")];
+    const stations = rows.map((row) => ({
+      name: row.querySelector('[name="stationName"]').value,
+      maxScore: Number(row.querySelector('[name="stationMax"]').value)
+    }));
+    if (event.target.closest(".remove-badge-station")) {
+      if (rows.length <= 1) return;
+      stations.splice(Number(event.target.closest(".remove-badge-station").dataset.index), 1);
+    } else if (stations.length < 10) {
+      stations.push({ name: `Station ${stations.length + 1}`, maxScore: 10 });
+    }
+    stationEditor.innerHTML = badgeStationEditorMarkup(stations);
+  });
+  document.querySelector("#badge-event-create").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      await api(`/api/camps/${campId}/badge-events`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: form.get("name"),
+          eventDate: form.get("eventDate"),
+          type: form.get("type"),
+          ...(form.get("type") === "neutral" ? {
+            stations: form.getAll("stationName").map((name, index) => ({
+              name: name.toString().trim(),
+              maxScore: Number(form.getAll("stationMax")[index])
+            }))
+          } : {})
+        })
+      });
+      showNotice("Prüfungsevent angelegt.");
+      await renderCampBadges(campId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelectorAll(".badge-event-result-create").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = new FormData(form);
+    const eventRecord = events.find((item) => item.id === form.dataset.eventId);
+    const body = {
+      participantId: values.get("participantId"),
+      scores: eventRecord.stations.map((_, index) => Number(values.get(`score-${index}`)))
+    };
+    try {
+      const saved = await api(`/api/camps/${campId}/badge-events/${form.dataset.eventId}/results`, {
+        method: "POST", body: JSON.stringify(body)
+      });
+      showNotice(`Ergebnis gespeichert: ${saved.totalScore} Punkte, ${saved.level}.`);
+      await renderCampBadges(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  document.querySelectorAll(".edit-camp-badge-result").forEach((button) => button.addEventListener("click", () => {
+    const eventRecord = events.find((item) => item.id === button.dataset.eventId);
+    const result = eventRecord?.results.find((item) => item.id === button.dataset.resultId);
+    if (eventRecord && result) renderCampBadgeResultEditor(campId, eventRecord, result);
+  }));
+  document.querySelectorAll(".delete-camp-badge-result").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Dieses Prüfungsergebnis wirklich löschen?")) return;
+    try {
+      await api(`/api/camps/${campId}/badge-events/${button.dataset.eventId}/results/${button.dataset.resultId}`, { method: "DELETE" });
+      showNotice("Prüfungsergebnis gelöscht.");
+      await renderCampBadges(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+}
+
+function badgeScoreFields() {
+  return [["dribbling", "Dribbeln"], ["shortPass", "Kurzpass"], ["heading", "Kopfball"],
+    ["crossing", "Flanke"], ["penalty", "Elfmeter"]];
+}
+
+function badgeStationEditorMarkup(stations) {
+  return `<h4>Prüfungsstationen</h4><div class="form-grid badge-station-list">
+    ${stations.map((station, index) => `<div class="badge-station-row form-grid">
+      <div class="field"><label for="badge-station-name-${index}">Stationsname</label>
+        <input id="badge-station-name-${index}" name="stationName" maxlength="80" required value="${escapeHtml(station.name)}"></div>
+      <div class="field"><label for="badge-station-max-${index}">Maximalpunkte</label>
+        <input id="badge-station-max-${index}" name="stationMax" type="number" min="1" max="10000" step="1" required value="${station.maxScore}"></div>
+      ${stations.length > 1 ? `<button class="button remove-badge-station" type="button" data-index="${index}">Station entfernen</button>` : ""}
+    </div>`).join("")}</div>
+    <button class="button add-badge-station" type="button" ${stations.length >= 10 ? "disabled" : ""}>Station hinzufügen (${stations.length}/10)</button>`;
+}
+
+function renderCampBadgeResultEditor(campId, eventRecord, result) {
+  const editor = document.querySelector("#camp-badge-result-editor");
+  editor.innerHTML = `<section class="panel form-card"><h3>Ergebnis von ${escapeHtml(result.lastName)}, ${escapeHtml(result.firstName)} bearbeiten</h3>
+    <form id="camp-badge-result-edit"><div class="form-grid">
+      ${eventRecord.stations.map((station, index) => `<div class="field"><label for="camp-badge-${index}">${escapeHtml(station.name)} (0–${station.maxScore})</label>
+        <input id="camp-badge-${index}" name="score-${index}" type="number" min="0" max="${station.maxScore}" step="1" value="${result.scores[index] ?? 0}" required></div>`).join("")}
+    </div><div class="form-actions"><button type="button" class="button" id="cancel-camp-badge-edit">Abbrechen</button>
+      <button class="button primary" type="submit">Änderungen speichern</button></div></form></section>`;
+  editor.querySelector("#cancel-camp-badge-edit").addEventListener("click", () => { editor.innerHTML = ""; });
+  editor.querySelector("#camp-badge-result-edit").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    const body = { scores: eventRecord.stations.map((_, index) => Number(values.get(`score-${index}`))) };
+    try {
+      const saved = await api(`/api/camps/${campId}/badge-events/${eventRecord.id}/results/${result.id}`, {
+        method: "PUT", body: JSON.stringify(body)
+      });
+      showNotice(`Ergebnis aktualisiert: ${saved.totalScore} Punkte, ${saved.level}.`);
+      await renderCampBadges(campId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  editor.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function renderTrainingResources(campId, editingId = null) {
+  let camp = camps.find((item) => item.id === campId);
+  if (!camp) camp = (await api(`/api/camps/${campId}`)).camp;
+  activeCampId = campId;
+  sessionStorage.setItem("activeCampId", campId);
+  const { resources, coaches } = await api(`/api/camps/${campId}/training-resources`);
+  const editing = resources.find((resource) => resource.id === editingId) ?? null;
+  appRoot.innerHTML = `
+    ${campMenuMarkup(camp, "training")}
+    <section class="camp-content camp-module-content">
+      <section class="page-heading"><div><h2>Trainingsbibliothek</h2>
+        <p class="muted">Campbezogene Trainingsunterlagen als PDF verwalten und Trainern zuweisen.</p></div></section>
+      <form id="training-resource-form" class="panel">
+        <h3>${editing ? "Trainingsunterlage bearbeiten" : "PDF hochladen"}</h3>
+        <div class="form-grid">
+          <div class="field"><label for="training-title">Titel</label><input id="training-title" name="title" maxlength="120" required value="${escapeHtml(editing?.title ?? "")}"></div>
+          <div class="field"><label for="training-category">Kategorie</label><select id="training-category" name="category" required>
+            ${["Allgemein", "Aufwärmen", "Technik", "Taktik", "Kondition", "Spielformen"].map((category) =>
+    `<option value="${category}" ${editing?.category === category ? "selected" : ""}>${category}</option>`).join("")}
+          </select></div>
+          <div class="field full"><label for="training-description">Beschreibung</label><textarea id="training-description" name="description" maxlength="4000">${escapeHtml(editing?.description ?? "")}</textarea></div>
+          ${editing ? "" : `<div class="field full"><label for="training-document">PDF-Datei (max. 20 MB)</label><input id="training-document" name="document" type="file" accept="application/pdf,.pdf" required></div>`}
+          ${coaches.length ? `<fieldset class="field full"><legend>Trainer/innen</legend><div class="coach-checklist">
+            ${coaches.map((coach) => `<label class="check-field"><input type="checkbox" name="coachIds" value="${coach.id}" ${editing?.coaches.some((item) => item.id === coach.id) ? "checked" : ""}>
+              ${escapeHtml(coach.lastName)}, ${escapeHtml(coach.firstName)}</label>`).join("")}
+          </div></fieldset>` : `<p class="muted field full">Noch keine Personen als Trainer/innen markiert.</p>`}
+        </div>
+        <div class="form-actions">${editing ? `<button type="button" class="button" id="cancel-training-edit">Abbrechen</button>` : ""}
+          <button class="button primary" type="submit">${editing ? "Änderungen speichern" : "PDF hochladen"}</button></div>
+      </form>
+      <section class="toolbar"><h2>Gespeicherte Unterlagen</h2></section>
+      ${resources.length ? `<div class="grid training-resource-list">${resources.map((resource) => `<article class="panel training-resource">
+        <div class="toolbar"><div><span class="pill">${escapeHtml(resource.category)}</span><h3>${escapeHtml(resource.title)}</h3></div></div>
+        <p class="muted">${escapeHtml(resource.description || "Keine Beschreibung.")}</p>
+        <p class="muted">${escapeHtml(resource.originalName)} · ${(resource.sizeBytes / 1024 / 1024).toFixed(1)} MB · hochgeladen ${dateTime(resource.uploadedAt)}</p>
+        <p><strong>Trainer/innen:</strong> ${resource.coaches.length
+    ? resource.coaches.map((coach) => escapeHtml(`${coach.lastName}, ${coach.firstName}`)).join(", ") : "Keine zugewiesen"}</p>
+        <div class="actions"><a class="button" href="${resource.previewUrl}" target="_blank" rel="noopener noreferrer">Vorschau öffnen</a>
+          <a class="button" href="${resource.downloadUrl}">Herunterladen</a>
+          <button class="button edit-training-resource" type="button" data-id="${resource.id}">Bearbeiten</button>
+          <button class="button danger delete-training-resource" type="button" data-id="${resource.id}">Löschen</button></div>
+      </article>`).join("")}</div>` : `<div class="panel empty">Für dieses Camp gibt es noch keine Trainingsunterlagen.</div>`}
+    </section>`;
+  wireCampMenu(campId, "training");
+  document.querySelector("#cancel-training-edit")?.addEventListener("click", () => renderTrainingResources(campId));
+  document.querySelector("#training-resource-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const selectedCoachIds = [...form.querySelectorAll('input[name="coachIds"]:checked')].map((input) => input.value);
+    const metadata = {
+      title: values.get("title").toString(),
+      description: values.get("description").toString(),
+      category: values.get("category").toString(),
+      coachIds: selectedCoachIds
+    };
+    try {
+      if (editing) {
+        await api(`/api/camps/${campId}/training-resources/${editing.id}`, {
+          method: "PUT",
+          body: JSON.stringify(metadata)
+        });
+        showNotice("Trainingsunterlage aktualisiert.");
+      } else {
+        const file = values.get("document");
+        if (!(file instanceof File) || !file.size) {
+          showNotice("Bitte eine PDF-Datei auswählen.", true);
+          return;
+        }
+        const upload = new FormData();
+        upload.append("document", file);
+        upload.append("title", metadata.title);
+        upload.append("description", metadata.description);
+        upload.append("category", metadata.category);
+        for (const coachId of selectedCoachIds) upload.append("coachIds", coachId);
+        await api(`/api/camps/${campId}/training-resources`, { method: "POST", body: upload });
+        showNotice("Trainingsunterlage gespeichert.");
+      }
+      await renderTrainingResources(campId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelectorAll(".edit-training-resource").forEach((button) => button.addEventListener("click", () => {
+    renderTrainingResources(campId, button.dataset.id);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }));
+  document.querySelectorAll(".delete-training-resource").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Diese Trainingsunterlage und die lokal gespeicherte PDF-Datei löschen?")) return;
+    try {
+      await api(`/api/camps/${campId}/training-resources/${button.dataset.id}`, { method: "DELETE" });
+      showNotice("Trainingsunterlage gelöscht.");
+      await renderTrainingResources(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+}
+
+async function renderCampGallery(campId) {
+  let camp = camps.find((item) => item.id === campId);
+  if (!camp) camp = (await api(`/api/camps/${campId}`)).camp;
+  activeCampId = campId;
+  sessionStorage.setItem("activeCampId", campId);
+  const gallery = await api(`/api/camps/${campId}/gallery`);
+  const absoluteUploadUrl = new URL(gallery.uploadUrl, window.location.origin).toString();
+  appRoot.innerHTML = `
+    ${campMenuMarkup(camp, "gallery")}
+    <section class="camp-content camp-module-content">
+      <section class="page-heading"><div><h2>Camp-Galerie</h2>
+        <p class="muted">Verwalte Bilder, veröffentliche freigegebene Motive und teile den Upload per QR-Code.</p></div>
+        ${gallery.camp.isPublic ? `<a class="button" href="${gallery.publicGalleryUrl}" target="_blank" rel="noopener noreferrer">Öffentliche Galerie ansehen</a>` : ""}
+      </section>
+      <section class="grid gallery-share">
+        <article class="panel"><h3>Öffentlicher Upload-Link</h3>
+          <p class="muted">Der Link erlaubt ausschließlich Bild-Uploads für dieses Camp. Hochgeladene Bilder sind zunächst nicht öffentlich und müssen von der Camp-Verwaltung freigegeben werden.</p>
+          <label for="gallery-upload-url">Upload-Adresse</label><input id="gallery-upload-url" readonly value="${escapeHtml(absoluteUploadUrl)}">
+          <div class="actions gallery-share-actions"><button class="button" type="button" id="copy-gallery-upload-url">Link kopieren</button>
+            <button class="button danger" type="button" id="rotate-gallery-upload-token">Upload-Link erneuern</button></div>
+        </article>
+        <article class="panel gallery-qr-panel"><h3>QR-Code</h3>
+          <img class="gallery-qr" src="/api/camps/${campId}/gallery/upload-qr.svg" alt="QR-Code für öffentliche Bild-Uploads dieses Camps">
+          <p class="muted">QR-Code scannen, Bild auswählen und hochladen.</p>
+        </article>
+      </section>
+      ${!gallery.camp.isPublic ? `<p class="panel muted">Dieses Camp ist nicht öffentlich freigegeben. Veröffentlichte Bilder werden erst sichtbar, wenn das Camp öffentlich geschaltet ist.</p>` : ""}
+      <form id="camp-gallery-upload" class="panel"><h3>Bild direkt hinzufügen</h3><p class="muted">JPEG, PNG oder GIF; maximal 8 MB. Bilder sind nach dem Upload standardmäßig nicht öffentlich.</p>
+        <div class="form-grid"><div class="field"><label for="camp-gallery-title">Bildtitel</label><input id="camp-gallery-title" name="title" maxlength="120" required></div>
+          <div class="field"><label for="camp-gallery-file">Bilddatei</label><input id="camp-gallery-file" name="image" type="file" accept="image/jpeg,image/png,image/gif" required></div></div>
+        <div class="form-actions"><button class="button primary" type="submit">Bild hochladen</button></div>
+      </form>
+      <section class="toolbar"><div><h2>Bilder</h2><p class="muted">Öffentlich: ${gallery.images.filter((image) => image.isPublic).length} von ${gallery.images.length}</p></div></section>
+      ${gallery.images.length ? `<div class="grid gallery-admin-list">${gallery.images.map((image) => `<article class="panel gallery-admin-card" data-image-id="${image.id}">
+        <button type="button" class="gallery-image-preview" data-src="${image.imageUrl}" data-title="${escapeHtml(image.title)}">
+          <img src="${image.imageUrl}" alt="${escapeHtml(image.title)}" loading="lazy">
+        </button>
+        <form class="gallery-image-edit" data-id="${image.id}">
+          <div class="field"><label for="gallery-title-${image.id}">Titel</label><input id="gallery-title-${image.id}" name="title" maxlength="120" required value="${escapeHtml(image.title)}"></div>
+          <label class="check-field"><input type="checkbox" name="isPublic" ${image.isPublic ? "checked" : ""}> Öffentlich anzeigen</label>
+          <p class="muted">${escapeHtml(image.originalName)} · ${(image.sizeBytes / 1024 / 1024).toFixed(1)} MB · ${dateTime(image.uploadedAt)}
+            · ${image.isPublic ? "Freigegeben" : "Wartet auf Freigabe"}</p>
+          <div class="actions"><button class="button primary" type="submit">Speichern</button>
+            <button class="button danger delete-gallery-image" type="button" data-id="${image.id}">Löschen</button></div>
+        </form>
+      </article>`).join("")}</div>` : `<div class="panel empty">Noch keine Bilder in der Camp-Galerie.</div>`}
+      <dialog id="gallery-lightbox" class="gallery-lightbox"><form method="dialog"><button class="button" aria-label="Vorschau schließen">Schließen</button></form>
+        <img alt=""><p></p></dialog>
+    </section>`;
+  wireCampMenu(campId, "gallery");
+  document.querySelector("#copy-gallery-upload-url").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(absoluteUploadUrl);
+      showNotice("Upload-Link kopiert.");
+    } catch (error) { showNotice("Der Link konnte nicht in die Zwischenablage kopiert werden.", true); }
+  });
+  document.querySelector("#rotate-gallery-upload-token").addEventListener("click", async () => {
+    if (!window.confirm("Den bisherigen Upload-Link sofort ungültig machen und einen neuen QR-Code erstellen?")) return;
+    try {
+      await api(`/api/camps/${campId}/gallery/upload-link/rotate`, { method: "POST", body: "{}" });
+      showNotice("Upload-Link erneuert. Der bisherige QR-Code ist ungültig.");
+      await renderCampGallery(campId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelector("#camp-gallery-upload").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    const image = values.get("image");
+    if (!(image instanceof File) || !image.size) {
+      showNotice("Bitte eine Bilddatei auswählen.", true);
+      return;
+    }
+    const upload = new FormData();
+    upload.append("image", image);
+    upload.append("title", values.get("title").toString());
+    try {
+      await api(`/api/camps/${campId}/gallery`, { method: "POST", body: upload });
+      showNotice("Bild hochgeladen. Es ist zunächst nicht öffentlich.");
+      await renderCampGallery(campId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelectorAll(".gallery-image-edit").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = new FormData(form);
+    try {
+      await api(`/api/camps/${campId}/gallery/${form.dataset.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          title: values.get("title"),
+          isPublic: values.get("isPublic") === "on"
+        })
+      });
+      showNotice("Galeriebild aktualisiert.");
+      await renderCampGallery(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  document.querySelectorAll(".delete-gallery-image").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Dieses Bild und die lokal gespeicherte Datei wirklich löschen?")) return;
+    try {
+      await api(`/api/camps/${campId}/gallery/${button.dataset.id}`, { method: "DELETE" });
+      showNotice("Galeriebild gelöscht.");
+      await renderCampGallery(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  const lightbox = document.querySelector("#gallery-lightbox");
+  document.querySelectorAll(".gallery-image-preview").forEach((button) => button.addEventListener("click", () => {
+    lightbox.querySelector("img").src = button.dataset.src;
+    lightbox.querySelector("img").alt = button.dataset.title;
+    lightbox.querySelector("p").textContent = button.dataset.title;
+    lightbox.showModal();
+  }));
+}
+
+async function deleteParticipant(id) {
+  if (!window.confirm("Teilnehmerprofil wirklich löschen? Profile mit Camp-Anmeldungen können nicht gelöscht werden.")) return;
+  try {
+    await api(`/api/participants/${id}`, { method: "DELETE" });
+    showNotice("Teilnehmerprofil gelöscht.");
+    await renderParticipants();
+  } catch (error) { showNotice(error.message, true); }
+}
+
+const scheduleCategories = [
+  "Anreise", "Begrüßung", "Aufwärmen", "Training", "Technik", "Taktik",
+  "Turnier", "Spiel", "Pause", "Essen", "Freizeit", "Abschluss", "Abreise"
+];
+
+function renderSchoolSchedule(camp, days, activities) {
+  const toMinutes = (value) => {
+    const [hours, minutes] = value.split(":").map(Number);
+    return hours * 60 + minutes;
+  };
+  const start = toMinutes(camp.dailyStart);
+  const end = toMinutes(camp.dailyEnd);
+  const duration = end - start;
+  const hourLabels = [];
+  for (let minute = Math.ceil(start / 60) * 60; minute < end; minute += 60) {
+    const offset = minute - start;
+    hourLabels.push(`<span class="school-plan-time-label" style="top:${(offset / duration) * 100}%;transform:translateY(${offset === 0 ? "0" : "-50%"})">${String(Math.floor(minute / 60)).padStart(2, "0")}:00</span>`);
+  }
+  const dateLabel = (day) => new Intl.DateTimeFormat("de-DE", {
+    weekday: "short", day: "numeric", month: "2-digit", timeZone: "UTC"
+  }).format(new Date(`${day}T00:00:00Z`));
+  const dayMarkup = days.map((day) => {
+    const laneEnds = [];
+    const scheduled = activities.filter((activity) => activity.date === day)
+      .sort((left, right) => left.startsAt.localeCompare(right.startsAt) || left.endsAt.localeCompare(right.endsAt))
+      .map((activity) => {
+        const activityStart = toMinutes(activity.startsAt);
+        const activityEnd = toMinutes(activity.endsAt);
+        let lane = laneEnds.findIndex((laneEnd) => laneEnd <= activityStart);
+        if (lane < 0) lane = laneEnds.length;
+        laneEnds[lane] = activityEnd;
+        return { activity, lane, activityStart, activityEnd };
+      });
+    const laneCount = Math.max(laneEnds.length, 1);
+    const blocks = scheduled.map(({ activity, lane, activityStart, activityEnd }) => `
+      <article class="school-plan-activity${activityEnd - activityStart < 45 ? " school-plan-activity-compact" : ""}" title="${escapeHtml(`${activity.startsAt}–${activity.endsAt} · ${activity.title}${activity.location ? ` · ${activity.location}` : ""}`)}"
+        style="top:${((activityStart - start) / duration) * 100}%;height:${((activityEnd - activityStart) / duration) * 100}%;left:${(lane / laneCount) * 100}%;width:${100 / laneCount}%">
+        <strong>${escapeHtml(activity.title)}</strong>
+        <span>${escapeHtml(activity.startsAt)}–${escapeHtml(activity.endsAt)} · ${escapeHtml(activity.category)}</span>
+        ${activity.location ? `<small>${escapeHtml(activity.location)}</small>` : ""}
+        ${activity.coaches.length ? `<small>${activity.coaches.map((coach) => `${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}`).join(", ")}</small>` : ""}
+        <div class="actions"><button class="button edit-activity" data-id="${activity.id}">Bearbeiten</button>
+          <button class="button danger delete-activity" data-id="${activity.id}">Löschen</button></div>
+      </article>`).join("");
+    return `<section class="school-plan-day-grid" aria-label="Plan für ${escapeHtml(dateLabel(day))}">
+        ${blocks || `<span class="school-plan-empty">Keine Aktivitäten</span>`}
+      </section>`;
+  }).join("");
+  const firstDate = dateLabel(days[0]);
+  const lastDate = dateLabel(days[days.length - 1]);
+  return `<section id="school-plan-print" class="school-plan-print">
+    <header class="school-plan-print-heading"><h2>${escapeHtml(camp.title)} · Wochenstundenplan</h2>
+      <p class="muted">${escapeHtml(firstDate)}–${escapeHtml(lastDate)} · ${escapeHtml(camp.dailyStart)}–${escapeHtml(camp.dailyEnd)}</p></header>
+    <div class="school-plan-scroll" role="region" aria-label="Stundenplan, horizontal scrollbar" tabindex="0">
+      <div class="school-plan" style="--school-day-count:${days.length};--school-plan-height:${duration * 1.5}px">
+        <div class="school-plan-header">Zeit</div>${days.map((day) => `<div class="school-plan-header school-plan-header-day">${escapeHtml(dateLabel(day))}</div>`).join("")}
+        <div class="school-plan-time-axis">${hourLabels.join("")}</div>${dayMarkup}
+      </div>
+    </div>
+  </section>`;
+}
+
+async function renderCampSchedule(campId, from, editing = null, view = "days") {
+  let camp = camps.find((item) => item.id === campId);
+  if (!camp) {
+    const result = await api(`/api/camps/${campId}`);
+    camp = result.camp;
+  }
+  activeCampId = campId;
+  sessionStorage.setItem("activeCampId", campId);
+  const endDate = (value) => {
+    const result = new Date(`${value}T00:00:00Z`);
+    result.setUTCDate(result.getUTCDate() + 6);
+    return result.toISOString().slice(0, 10) > camp.endsOn ? camp.endsOn : result.toISOString().slice(0, 10);
+  };
+  const to = endDate(from);
+  const query = new URLSearchParams({ from, to });
+  const result = await api(`/api/camps/${campId}/schedule?${query}`);
+  const days = [];
+  for (let cursor = from; cursor <= to;) {
+    days.push(cursor);
+    const next = new Date(`${cursor}T00:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    cursor = next.toISOString().slice(0, 10);
+  }
+  const attendance = new Map();
+  for (const item of result.attendance) {
+    const assigned = attendance.get(item.date) ?? new Set();
+    assigned.add(item.coachId);
+    attendance.set(item.date, assigned);
+  }
+  const scheduleView = view === "school" ? renderSchoolSchedule(camp, days, result.activities) : null;
+  appRoot.innerHTML = `
+    ${campMenuMarkup(camp, "schedule")}
+    <section class="camp-content camp-module-content">
+    <section class="page-heading"><div><h2>Wochenplanung</h2>
+      <p class="muted">Tageszeiten ${camp.dailyStart}–${camp.dailyEnd} · Aktivitäten und Trainer planen.</p></div></section>
+    <section class="schedule-toolbar">
+      <button class="button" id="schedule-previous" ${from <= camp.startsOn ? "disabled" : ""}>← Vorherige Woche</button>
+      <label for="schedule-date">Wochenbeginn</label><input id="schedule-date" type="date" min="${camp.startsOn}" max="${camp.endsOn}" value="${from}">
+      <button class="button" id="schedule-next" ${to >= camp.endsOn ? "disabled" : ""}>Nächste Woche →</button>
+      <button class="button" id="schedule-view-toggle">${view === "school" ? "Tagesansicht" : "Stundenplan-Ansicht"}</button>
+      ${view === "school" ? `<button class="button" id="schedule-print">Drucken / PDF speichern</button>` : ""}
+      <a class="button" href="/api/camps/${campId}/schedule.csv?${query}" download>CSV exportieren</a>
+    </section>
+    <div id="schedule-form-region"></div>
+    ${scheduleView ?? `<section class="schedule-days">${days.map((day) => {
+      const activities = result.activities.filter((activity) => activity.date === day);
+      const assigned = attendance.get(day) ?? new Set();
+      return `<article class="panel schedule-day">
+        <div class="schedule-day-heading"><div><h2>${new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`))}</h2><span class="muted">${date(day)}</span></div>
+          <button class="button primary new-activity" data-date="${day}">Aktivität +</button></div>
+        ${activities.length ? `<div class="schedule-activities">${activities.map((activity) => `<article class="activity-card">
+          <div class="activity-time">${escapeHtml(activity.startsAt)}–${escapeHtml(activity.endsAt)}</div>
+          <div><span class="pill">${escapeHtml(activity.category)}</span><h3>${escapeHtml(activity.title)}</h3>
+            ${activity.location ? `<p class="muted">${escapeHtml(activity.location)}</p>` : ""}
+            ${activity.description ? `<p>${escapeHtml(activity.description)}</p>` : ""}
+            <p class="muted">${activity.coaches.length ? `Trainer: ${activity.coaches.map((coach) => `${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}`).join(", ")}` : "Keine Trainer zugewiesen"}</p>
+          </div><div class="actions"><button class="button edit-activity" data-id="${activity.id}">Bearbeiten</button><button class="button danger delete-activity" data-id="${activity.id}">Löschen</button></div>
+        </article>`).join("")}</div>` : `<p class="empty compact-empty">Keine geplanten Aktivitäten.</p>`}
+        <details class="attendance-details"><summary>Anwesende Trainer verwalten (${assigned.size})</summary>
+          <form class="attendance-form" data-date="${day}">
+            ${result.coaches.length ? `<div class="coach-checklist">${result.coaches.map((coach) => `<label class="check-field"><input type="checkbox" name="coachIds" value="${coach.id}" ${assigned.has(coach.id) ? "checked" : ""}>${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}</label>`).join("")}</div>` : `<p class="muted">Im Teilnehmer-Pool sind keine Personen als Trainer/in markiert.</p>`}
+            <button class="button" type="submit" ${result.coaches.length ? "" : "disabled"}>Anwesenheit speichern</button>
+          </form>
+        </details>
+      </article>`;
+    }).join("")}</section>`}
+    </section>`;
+
+  wireCampMenu(campId, "schedule");
+  document.querySelector("#schedule-view-toggle").addEventListener("click", () => {
+    renderCampSchedule(campId, from, null, view === "school" ? "days" : "school");
+  });
+  document.querySelector("#schedule-print")?.addEventListener("click", () => window.print());
+  document.querySelector("#schedule-previous").addEventListener("click", () => {
+    const previous = new Date(`${from}T00:00:00Z`);
+    previous.setUTCDate(previous.getUTCDate() - 7);
+    const value = previous.toISOString().slice(0, 10);
+    renderCampSchedule(campId, value < camp.startsOn ? camp.startsOn : value, null, view);
+  });
+  document.querySelector("#schedule-next").addEventListener("click", () => {
+    const next = new Date(`${from}T00:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 7);
+    renderCampSchedule(campId, next.toISOString().slice(0, 10), null, view);
+  });
+  document.querySelector("#schedule-date").addEventListener("change", (event) => {
+    if (event.currentTarget.value) renderCampSchedule(campId, event.currentTarget.value, null, view);
+  });
+  document.querySelectorAll(".new-activity").forEach((button) => button.addEventListener("click", () => {
+    renderScheduleActivityForm(camp, from, button.dataset.date, null, result.coaches, view);
+  }));
+  document.querySelectorAll(".edit-activity").forEach((button) => button.addEventListener("click", () => {
+    const activity = result.activities.find((item) => item.id === button.dataset.id);
+    if (activity) renderScheduleActivityForm(camp, from, activity.date, activity, result.coaches, view);
+  }));
+  document.querySelectorAll(".delete-activity").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Aktivität wirklich löschen?")) return;
+    try {
+      await api(`/api/camps/${campId}/activities/${button.dataset.id}`, { method: "DELETE" });
+      showNotice("Aktivität gelöscht.");
+      await renderCampSchedule(campId, from, null, view);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  document.querySelectorAll(".attendance-form").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const coachIds = new FormData(event.currentTarget).getAll("coachIds");
+    try {
+      await api(`/api/camps/${campId}/attendance/${form.dataset.date}`, {
+        method: "PUT", body: JSON.stringify({ coachIds })
+      });
+      showNotice("Traineranwesenheit gespeichert.");
+      await renderCampSchedule(campId, from, null, view);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  if (editing) renderScheduleActivityForm(camp, from, editing.date, editing, result.coaches, view);
+}
+
+function renderScheduleActivityForm(camp, from, activityDate, activity = null, coaches = [], view = "days") {
+  const region = document.querySelector("#schedule-form-region");
+  const checked = new Set((activity?.coaches ?? []).map((coach) => coach.id));
+  region.innerHTML = `
+    <section class="panel schedule-editor"><div class="page-heading"><div><h2>${activity ? "Aktivität bearbeiten" : "Aktivität planen"}</h2><p class="muted">Zeitfenster im 15-Minuten-Raster (${camp.dailyStart}–${camp.dailyEnd}).</p></div>
+      <button class="button" type="button" id="close-schedule-form">Schließen</button></div>
+      <form id="schedule-activity-form"><div class="form-grid">
+        <div class="field"><label for="activity-date">Tag</label><input id="activity-date" name="date" type="date" min="${camp.startsOn}" max="${camp.endsOn}" required value="${activity?.date ?? activityDate}"></div>
+        <div class="field"><label for="activity-category">Kategorie</label><select id="activity-category" name="category">${scheduleCategories.map((category) => `<option value="${category}" ${activity?.category === category ? "selected" : ""}>${category}</option>`).join("")}</select></div>
+        <div class="field full"><label for="activity-title">Titel</label><input id="activity-title" name="title" maxlength="120" required value="${escapeHtml(activity?.title ?? "")}"></div>
+        <div class="field"><label for="activity-start">Beginn</label><input id="activity-start" name="startsAt" type="time" step="900" min="${camp.dailyStart}" max="${camp.dailyEnd}" required value="${activity?.startsAt ?? camp.dailyStart}"></div>
+        <div class="field"><label for="activity-end">Ende</label><input id="activity-end" name="endsAt" type="time" step="900" min="${camp.dailyStart}" max="${camp.dailyEnd}" required value="${activity?.endsAt ?? camp.dailyEnd}"></div>
+        <div class="field"><label for="activity-location">Ort</label><input id="activity-location" name="location" maxlength="160" value="${escapeHtml(activity?.location ?? "")}"></div>
+        <div class="field full"><label for="activity-description">Beschreibung</label><textarea id="activity-description" name="description" maxlength="2000">${escapeHtml(activity?.description ?? "")}</textarea></div>
+        <div class="field full"><span class="field-label">Trainer/Betreuer</span>
+          ${coaches.length ? `<div class="coach-checklist">${coaches.map((coach) => `<label class="check-field"><input type="checkbox" name="coachIds" value="${coach.id}" ${checked.has(coach.id) ? "checked" : ""}>${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}</label>`).join("")}</div>` : `<p class="muted">Es sind keine Trainerprofile angelegt. Trainer können im Teilnehmer-Pool gekennzeichnet werden.</p>`}
+        </div>
+      </div><div class="form-actions"><button class="button primary" type="submit">${activity ? "Änderungen speichern" : "Aktivität speichern"}</button></div></form>
+    </section>`;
+  const closeForm = () => renderCampSchedule(camp.id, from, null, view);
+  document.querySelector("#close-schedule-form").addEventListener("click", closeForm);
+  document.querySelector("#schedule-activity-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const body = {
+      date: form.get("date"),
+      title: form.get("title"),
+      description: form.get("description"),
+      startsAt: form.get("startsAt"),
+      endsAt: form.get("endsAt"),
+      location: form.get("location"),
+      category: form.get("category"),
+      coachIds: form.getAll("coachIds")
+    };
+    try {
+      await api(activity
+        ? `/api/camps/${camp.id}/activities/${activity.id}`
+        : `/api/camps/${camp.id}/activities`, {
+        method: activity ? "PUT" : "POST",
+        body: JSON.stringify(body)
+      });
+      showNotice(activity ? "Aktivität aktualisiert." : "Aktivität geplant.");
+      await renderCampSchedule(camp.id, from, null, view);
+    } catch (error) { showNotice(error.message, true); }
+  });
+}
+
+async function renderCampGroups(campId, sessionId = null, eventDate = null) {
+  const camp = camps.find((item) => item.id === campId) ?? (await api(`/api/camps/${campId}`)).camp;
+  activeCampId = campId;
+  sessionStorage.setItem("activeCampId", campId);
+  let loadedSession = null;
+  let initialTeams = null;
+  if (sessionId) {
+    const loaded = await api(`/api/camps/${campId}/groups/${sessionId}`);
+    loadedSession = loaded.session;
+    initialTeams = loaded.teams;
+  }
+  const selectedDate = eventDate ?? loadedSession?.eventDate ?? campDayOrStart(camp);
+  const result = await api(`/api/camps/${campId}/groups?date=${encodeURIComponent(selectedDate)}`);
+  const selectedIds = new Set((initialTeams ?? []).flatMap((team) => team.members.map((member) => member.registrationId)));
+  const candidates = result.participants;
+  const previewTeams = initialTeams ? structuredClone(initialTeams) : null;
+  appRoot.innerHTML = `
+    ${campMenuMarkup(camp, "groups")}
+    <section class="camp-content camp-module-content group-module">
+      <section class="page-heading"><div><h2>Gruppeneinteilung</h2><p class="muted">Teams ausgewogen zusammenstellen und Sitzungen dauerhaft speichern.</p></div>
+        ${loadedSession ? `<span class="pill">Sitzung: ${escapeHtml(loadedSession.name)}</span>` : ""}</section>
+      <section class="panel group-builder">
+        <div class="form-grid">
+          <div class="field"><label for="group-name">Name der Gruppierung</label><input id="group-name" maxlength="120" required value="${escapeHtml(loadedSession?.name ?? "")}" placeholder="z. B. Dienstagstraining"></div>
+          <div class="field"><label for="group-mode">Verteilung</label><select id="group-mode">
+            <option value="skill" ${loadedSession?.mode === "skill" ? "selected" : ""}>Dauerhafter Skill</option>
+            <option value="temporarySkill" ${loadedSession?.mode === "temporarySkill" ? "selected" : ""}>Temporärer Ereignis-Skill</option>
+            <option value="age" ${loadedSession?.mode === "age" ? "selected" : ""}>Alter</option>
+            <option value="random" ${loadedSession?.mode === "random" ? "selected" : ""}>Zufall</option>
+          </select></div>
+          <div class="field"><label for="group-team-count">Anzahl Teams</label><input id="group-team-count" type="number" min="2" max="16" step="1" required value="${loadedSession?.teamCount ?? 2}"></div>
+          <div class="field"><label for="group-event-date">Relevantes Event-Datum</label><input id="group-event-date" type="date" min="${camp.startsOn}" max="${camp.endsOn}" required value="${selectedDate}"></div>
+        </div>
+        <section class="group-candidate-section">
+          <div class="group-section-heading"><div><h3>Teilnehmende auswählen</h3><p class="muted">Es werden nur für diesen Tag eingecheckte Kinder angezeigt. Temporäre Skills ändern nicht den dauerhaften Skill.</p></div>
+            <div class="actions"><button type="button" class="button" id="select-all-groups">Alle</button><button type="button" class="button" id="select-none-groups">Keine</button></div></div>
+          ${candidates.length ? `<div class="table-wrap group-candidates"><table><thead><tr><th>Teilnehmen</th><th>Name</th><th>Alter am Event</th><th>Dauerhafter Skill</th><th>Temporärer Skill</th></tr></thead><tbody>
+            ${candidates.map((person) => {
+              const savedMember = (initialTeams ?? []).flatMap((team) => team.members).find((member) => member.registrationId === person.registrationId);
+              return `<tr><td><input class="group-select-person" type="checkbox" value="${person.registrationId}" ${initialTeams ? selectedIds.has(person.registrationId) ? "checked" : "" : "checked"} aria-label="${escapeHtml(person.firstName)} ${escapeHtml(person.lastName)} auswählen"></td>
+                <td>${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</td>
+                <td>${groupAge(person.birthDate, selectedDate)}</td><td>${person.skill}</td>
+                <td><input class="temporary-skill" type="number" min="1" max="10" step="1" value="${savedMember?.temporarySkill ?? person.skill}" aria-label="Temporärer Skill für ${escapeHtml(person.firstName)} ${escapeHtml(person.lastName)}"></td></tr>`;
+            }).join("")}</tbody></table></div>` : `<div class="empty">Für diesen Tag sind keine Kinder eingecheckt. Erfasse zuerst die Anwesenheit.</div>`}
+        </section>
+        <div class="form-actions">
+          ${loadedSession ? `<button class="button" id="cancel-group-edit">Abbrechen</button>` : ""}
+          <button type="button" class="button primary" id="generate-groups" ${candidates.length ? "" : "disabled"}>Vorschau erstellen</button>
+        </div>
+      </section>
+      <div id="group-preview"></div>
+      <section class="saved-groups"><div class="toolbar"><h3>Gespeicherte Gruppierungen</h3></div>
+        ${result.sessions.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Modus</th><th>Datum</th><th>Teams</th><th>Personen</th><th>Aktionen</th></tr></thead><tbody>
+          ${result.sessions.map((saved) => `<tr><td>${escapeHtml(saved.name)}</td><td>${groupModeLabel(saved.mode)}</td><td>${date(saved.eventDate)}</td><td>${saved.actualTeamCount}</td><td>${saved.memberCount}</td>
+            <td><div class="actions"><button class="button load-group" data-id="${saved.id}">Öffnen</button><button class="button danger delete-group" data-id="${saved.id}">Löschen</button></div></td></tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine Gruppierungen gespeichert.</div>`}
+      </section>
+    </section>`;
+  wireCampMenu(campId, "groups");
+  document.querySelector("#group-event-date").addEventListener("change", (event) => {
+    if (event.currentTarget.value) renderCampGroups(campId, sessionId, event.currentTarget.value)
+      .catch((error) => showNotice(error.message, true));
+  });
+  document.querySelector("#select-all-groups").addEventListener("click", () => {
+    document.querySelectorAll(".group-select-person").forEach((checkbox) => { checkbox.checked = true; });
+  });
+  document.querySelector("#select-none-groups").addEventListener("click", () => {
+    document.querySelectorAll(".group-select-person").forEach((checkbox) => { checkbox.checked = false; });
+  });
+  document.querySelector("#generate-groups").addEventListener("click", async () => {
+    const registrationIds = [...document.querySelectorAll(".group-select-person:checked")].map((checkbox) => checkbox.value);
+    const temporarySkills = [...document.querySelectorAll(".group-candidates tbody tr")].map((row) => ({
+      registrationId: row.querySelector(".group-select-person").value,
+      skill: Number(row.querySelector(".temporary-skill").value)
+    }));
+    try {
+      const preview = await api(`/api/camps/${campId}/groups/preview`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: document.querySelector("#group-name").value,
+          mode: document.querySelector("#group-mode").value,
+          eventDate: document.querySelector("#group-event-date").value,
+          teamCount: Number(document.querySelector("#group-team-count").value),
+          registrationIds,
+          temporarySkills
+        })
+      });
+      renderGroupPreview(preview.teams, {
+        campId,
+        sessionId: loadedSession?.id ?? null,
+        onSaved: () => renderCampGroups(campId)
+      });
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelector("#cancel-group-edit")?.addEventListener("click", () => renderCampGroups(campId));
+  document.querySelectorAll(".load-group").forEach((button) => button.addEventListener("click", () => renderCampGroups(campId, button.dataset.id)));
+  document.querySelectorAll(".delete-group").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Diese Gruppierung und alle zugehörigen Teams wirklich löschen?")) return;
+    try {
+      await api(`/api/camps/${campId}/groups/${button.dataset.id}`, { method: "DELETE" });
+      showNotice("Gruppierung gelöscht.");
+      await renderCampGroups(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  if (previewTeams) {
+    renderGroupPreview(previewTeams, {
+      campId,
+      sessionId: loadedSession.id,
+      onSaved: () => renderCampGroups(campId)
+    });
+  }
+}
+
+async function renderCampTournaments(campId, tournamentId = null) {
+  const camp = camps.find((item) => item.id === campId) ?? (await api(`/api/camps/${campId}`)).camp;
+  activeCampId = campId;
+  sessionStorage.setItem("activeCampId", campId);
+  const result = await api(`/api/camps/${campId}/tournaments`);
+  if (tournamentId) {
+    const tournament = await api(`/api/camps/${campId}/tournaments/${tournamentId}`);
+    appRoot.innerHTML = `
+      ${campMenuMarkup(camp, "tournaments")}
+      <section class="camp-content camp-module-content">
+        <section class="page-heading"><div><button type="button" class="text-link" id="back-tournaments">← Turnierübersicht</button>
+          <h2>${escapeHtml(tournament.name)}</h2><p class="muted">${tournamentSystemName(tournament.system)} · ${tournament.teams.length}/${tournament.teamCount} Teams · maximal ${tournament.teamSize} Spieler/innen je Team · ${tournament.venueCount} Plätze</p>
+          <p class="muted">Start ${date(tournament.startDate)} · ${escapeHtml(tournament.startTime)} · ${tournament.matchDurationMinutes} Min. je Partie + ${tournament.breakMinutes} Min. Puffer · voraussichtliche Dauer: ${durationLabel(tournament.estimatedDurationMinutes)}</p></div>
+          <div class="actions"><a class="button" href="/api/camps/${campId}/tournaments/${tournamentId}/export.csv">CSV exportieren</a>
+            <a class="button primary" href="/api/camps/${campId}/tournaments/${tournamentId}/export.pdf">PDF exportieren</a>
+            <a class="button" href="${tournament.isPublic
+    ? `/turnier/${encodeURIComponent(tournament.publicToken)}/beamer`
+    : `/turnier-intern/${encodeURIComponent(tournamentId)}/beamer`}" target="_blank" rel="noopener">Beameransicht öffnen</a></div></section>
+        <form id="camp-beamer-settings" class="panel"><h3>Beamer- und Leseansicht</h3>
+          <label class="check-field"><input name="isPublic" type="checkbox" ${tournament.isPublic ? "checked" : ""}>
+            Öffentlichen Lesezugang und QR-Code aktivieren</label>
+          <label class="check-field"><input name="showPlayerNames" type="checkbox" ${tournament.showPlayerNames ? "checked" : ""}>
+            Spielernamen veröffentlichen (standardmäßig aus)</label>
+          <div class="field"><label for="camp-tournament-organizer">Veranstaltername</label>
+            <input id="camp-tournament-organizer" name="organizerName" maxlength="120" value="${escapeHtml(tournament.organizerName || camp.title)}"></div>
+          <div class="field"><label for="camp-tournament-logo">Eigenes Turnierlogo (JPEG, PNG oder GIF; sonst Camp-Logo)</label>
+            <input id="camp-tournament-logo" name="logo" type="file" accept="image/jpeg,image/png,image/gif"></div>
+          <div class="tournament-display-actions">
+            <button class="button primary" type="submit">Einstellungen speichern</button>
+            ${tournament.isPublic ? `<a class="button" href="/turnier/${encodeURIComponent(tournament.publicToken)}" target="_blank" rel="noopener">Öffentliche Übersicht öffnen</a>
+              <img class="tournament-qr" src="/api/public/tournaments/${encodeURIComponent(tournament.publicToken)}/qr.svg" alt="QR-Code zur öffentlichen Turnierübersicht">
+              <span class="muted">QR-Code zur öffentlichen Übersicht</span>` : `<span class="muted">Turnier bleibt geschlossen</span>`}
+          </div>
+        </form>
+        ${tournament.matches.length ? "" : `<section class="grid">
+          <form id="import-groups-form" class="panel"><h3>Gespeicherte Gruppierung importieren</h3>
+            ${result.groupSessions.length ? `<div class="field"><label for="import-session">Gruppierung</label><select id="import-session" required>
+              ${result.groupSessions.map((group) => `<option value="${group.id}">${escapeHtml(group.name)} · ${group.teamCount} Teams, ${group.memberCount} Spieler/innen</option>`).join("")}
+            </select></div><button class="button primary" type="submit">Teams und Spieler/innen übernehmen</button>
+            <p class="muted">Der Import ersetzt die bisherigen Teams, ist nach der Spielerzeugung gesperrt und passt die konfigurierte Teamanzahl an.</p>` : `<p class="muted">Noch keine gespeicherten Gruppierungen in diesem Camp.</p>`}
+          </form>
+          <form id="new-tournament-team" class="panel"><h3>Team hinzufügen</h3><div class="field"><label for="new-team-name">Teamname</label><input id="new-team-name" name="name" maxlength="80" required></div><button class="button primary" type="submit">Team hinzufügen</button></form>
+        </section>`}
+        <section class="toolbar"><h3>Teams und Spieler/innen</h3></section>
+        ${tournament.teams.length ? `<div class="grid">${tournament.teams.map((team) => `<article class="card tournament-team" data-team-id="${team.id}">
+          ${tournament.matches.length ? `<h3>${escapeHtml(team.name)}</h3>` : `<form class="rename-tournament-team actions"><input name="name" maxlength="80" required value="${escapeHtml(team.name)}" aria-label="Teamname">
+            <button class="button" type="submit">Name speichern</button><button class="button danger delete-tournament-team" type="button" data-id="${team.id}">Team löschen</button></form>`}
+          ${tournament.system === "doubleElimination" && team.losses ? `<p class="muted">${team.losses} Niederlage${team.losses === 1 ? "" : "n"}${team.eliminated ? " · ausgeschieden" : ""}</p>` : ""}
+          <ul>${team.members.map((member) => `<li>${escapeHtml(member.lastName)}, ${escapeHtml(member.firstName)}
+            ${tournament.matches.length ? "" : `<button type="button" class="text-link remove-tournament-member" data-team-id="${team.id}" data-registration-id="${member.registrationId}">Entfernen</button>`}</li>`).join("") || "<li class='muted'>Noch keine Spieler/innen zugewiesen.</li>"}</ul>
+          ${tournament.matches.length ? `<p class="muted">Der Kader ist mit der Spielplanerzeugung eingefroren.</p>` : tournament.candidates.length ? `<form class="add-tournament-member actions" data-team-id="${team.id}"><select name="registrationId" required aria-label="Spieler/in hinzufügen">
+            <option value="">Spieler/in auswählen</option>${tournament.candidates.map((person) => `<option value="${person.registrationId}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</option>`).join("")}
+          </select><button class="button" type="submit">Hinzufügen</button></form>` : `<p class="muted">Alle aktiven Camp-Anmeldungen sind bereits einem Team zugeordnet.</p>`}
+        </article>`).join("")}</div>` : `<div class="panel empty">Noch keine Teams angelegt. Füge ein Team hinzu oder importiere eine gespeicherte Gruppierung.</div>`}
+        ${tournament.system !== "worldCup" || (!tournament.knockoutStarted &&
+          tournament.matches.filter((match) => match.bracket === "groups").some((match) => match.homeScore === null || match.awayScore === null))
+          ? renderTournamentScheduleEditor(tournament) : ""}
+        <section class="panel">
+          <div class="toolbar"><div><h3>${tournament.system === "roundRobin" ? "Spielplan" : tournament.system === "worldCup" ? "WM-Modus" : "K.-o.-Baum"}</h3><p class="muted">${tournament.system === "roundRobin"
+            ? "Jedes Team spielt einmal gegen jedes andere. Bei ungerader Teamanzahl hat pro Runde ein Team spielfrei."
+            : tournament.system === "doubleElimination"
+              ? "Zwei getrennte Bäume: Nach der zweiten Niederlage scheidet ein Team aus. Ein Gleichstand braucht ein Siegergebnis nach Verlängerung oder Elfmeterschießen."
+              : tournament.system === "worldCup"
+                ? `Gruppen zu maximal ${tournament.groupSize} Teams; die besten ${tournament.qualifiersPerGroup} je Gruppe sind vorausgewählt.`
+                : "Gewinner kommen automatisch in die nächste Runde. Gleichstände müssen nach Verlängerung oder Elfmeterschießen mit einem Siegergebnis erfasst werden."} Plätze werden verteilt.</p></div>
+            <button type="button" class="button primary" id="generate-tournament-matches" ${tournament.matches.length || tournament.teams.length !== tournament.teamCount ? "disabled" : ""}>${tournament.system === "worldCup" ? "Gruppenphase" : "Spielplan"} erzeugen (${tournament.teamCount} Teams)</button>
+          </div>
+          ${tournament.winner ? `<p class="pill">Turniersieger: ${escapeHtml(tournament.winner)}</p>` : ""}
+          ${tournament.matches.length && tournament.system === "singleElimination" ? renderKnockoutBracket(tournament) : ""}
+          ${tournament.matches.length && tournament.system === "doubleElimination" ? renderDoubleEliminationBracket(tournament) : ""}
+          ${tournament.matches.length && tournament.system === "roundRobin" ? renderMatchTable(tournament.matches, tournament.venueCount, false, false, tournament.system) : ""}
+          ${tournament.matches.length && tournament.system === "worldCup" ? renderWorldCupGroups(tournament) : ""}
+          ${tournament.matches.length ? "" : `<p class="muted">Es gibt noch keinen Spielplan.</p>`}
+        </section>
+        ${tournament.matches.length && tournament.system === "roundRobin" ? `<section class="panel"><h3>Aktuelle Ligatabelle</h3><div class="table-wrap"><table><thead><tr><th>Platz</th><th>Team</th><th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Punkte</th></tr></thead><tbody>
+          ${tournament.standings.map((row, index) => `<tr><td>${index + 1}</td><td>${escapeHtml(row.name)}</td><td>${row.played}</td><td>${row.wins}</td><td>${row.draws}</td><td>${row.losses}</td><td>${row.goalsFor}:${row.goalsAgainst}</td><td>${row.goalDifference}</td><td>${row.points}</td></tr>`).join("")}</tbody></table></div>
+          <p class="muted">Wertung: Sieg 3 Punkte, Unentschieden 1 Punkt. Gleichstände werden nach Tordifferenz, erzielten Toren und anschließend alphabetisch aufgelöst.</p></section>` : ""}
+        ${renderFinalStandings(tournament)}
+      </section>`;
+    wireCampMenu(campId, "tournaments");
+    document.querySelector("#camp-beamer-settings").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const values = new FormData(event.currentTarget);
+      try {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/display-settings`, {
+          method: "PUT",
+          body: JSON.stringify({
+            isPublic: values.has("isPublic"),
+            showPlayerNames: values.has("showPlayerNames"),
+            organizerName: values.get("organizerName")
+          })
+        });
+        const logo = values.get("logo");
+        if (logo?.size) {
+          const upload = new FormData();
+          upload.append("logo", logo);
+          await api(`/api/camps/${campId}/tournaments/${tournamentId}/logo`, { method: "POST", body: upload });
+        }
+        showNotice("Anzeigeeinstellungen gespeichert.");
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) { showNotice(error.message, true); }
+    });
+    if (tournament.system !== "roundRobin" && tournament.matches.length) {
+      requestAnimationFrame(drawKnockoutBracketConnections);
+    }
+    document.querySelector("#back-tournaments").addEventListener("click", () => navigateCampModule(campId, "tournaments"));
+    document.querySelector("#tournament-schedule-form")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const values = new FormData(event.currentTarget);
+      try {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/schedule`, {
+          method: "PUT",
+          body: JSON.stringify({
+            startDate: values.get("startDate"),
+            startTime: values.get("startTime"),
+            matchDurationMinutes: Number(values.get("matchDurationMinutes")),
+            breakMinutes: Number(values.get("breakMinutes")),
+            venueCount: Number(values.get("venueCount"))
+          })
+        });
+        showNotice("Zeitplanung aktualisiert.");
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) { showNotice(error.message, true); }
+    });
+    document.querySelector("#start-worldcup-knockout")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const selectedTeamIds = [...document.querySelectorAll(".world-cup-qualifier:checked")]
+        .map((checkbox) => checkbox.value);
+      if (selectedTeamIds.length < 2) {
+        showNotice("Wähle mindestens zwei Teams für die K.-o.-Phase aus.", true);
+        return;
+      }
+      const form = event.currentTarget;
+      const values = new FormData(form);
+      const thirdPlaceMatch = values.get("thirdPlaceMatch") === "on";
+      if (thirdPlaceMatch && selectedTeamIds.length < 4) {
+        showNotice("Ein Spiel um Platz 3 benötigt mindestens vier qualifizierte Teams.", true);
+        return;
+      }
+      const confirmed = window.confirm(
+        `Die Gruppenphase wird jetzt eingefroren. ${selectedTeamIds.length} ausgewählte Teams wechseln in die K.-o.-Phase. ` +
+        "Aufstellungen und Gruppenergebnisse können danach nicht mehr geändert werden. " +
+        "Die Zeitplanung (Startzeit, Spielfelder, Spielzeit und Puffer) gilt für den weiteren Ablauf. Fortfahren?"
+      );
+      if (!confirmed) return;
+      const button = form.querySelector('button[type="submit"]');
+      button.disabled = true;
+      try {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/start-knockout`, {
+          method: "POST",
+          body: JSON.stringify({
+            qualifyingTeamIds: selectedTeamIds,
+            thirdPlaceMatch,
+            schedule: {
+              startDate: values.get("startDate"),
+              startTime: values.get("startTime"),
+              matchDurationMinutes: Number(values.get("matchDurationMinutes")),
+              breakMinutes: Number(values.get("breakMinutes")),
+              venueCount: Number(values.get("venueCount"))
+            }
+          })
+        });
+        showNotice("Gruppenphase eingefroren; K.-o.-Phase gestartet.");
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) {
+        button.disabled = false;
+        showNotice(error.message, true);
+      }
+    });
+    document.querySelector("#import-groups-form")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (tournament.teams.length && !window.confirm("Der Import ersetzt alle derzeitigen Turnierteams und ihre Aufstellungen. Fortfahren?")) return;
+      try {
+        const imported = await api(`/api/camps/${campId}/tournaments/${tournamentId}/import-groups`, {
+          method: "POST", body: JSON.stringify({ sessionId: document.querySelector("#import-session").value })
+        });
+        showNotice(`${imported.importedTeams} Teams samt Spieler/innen übernommen.`);
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) { showNotice(error.message, true); }
+    });
+    document.querySelector("#new-tournament-team")?.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      try {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/teams`, {
+          method: "POST", body: JSON.stringify({ name: new FormData(event.currentTarget).get("name") })
+        });
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) { showNotice(error.message, true); }
+    });
+    document.querySelectorAll(".rename-tournament-team").forEach((form) => form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const teamId = form.closest(".tournament-team").dataset.teamId;
+      try {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/teams/${teamId}`, {
+          method: "PUT", body: JSON.stringify({ name: new FormData(form).get("name") })
+        });
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) { showNotice(error.message, true); }
+    }));
+    document.querySelectorAll(".delete-tournament-team").forEach((button) => button.addEventListener("click", async () => {
+      if (!window.confirm("Team und alle Spieler/innen-Zuweisungen löschen?")) return;
+      try {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/teams/${button.dataset.id}`, { method: "DELETE" });
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) { showNotice(error.message, true); }
+    }));
+    document.querySelectorAll(".add-tournament-member").forEach((form) => form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      try {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/teams/${form.dataset.teamId}/members`, {
+          method: "POST", body: JSON.stringify({ registrationId: new FormData(form).get("registrationId") })
+        });
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) { showNotice(error.message, true); }
+    }));
+    document.querySelectorAll(".remove-tournament-member").forEach((button) => button.addEventListener("click", async () => {
+      try {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/teams/${button.dataset.teamId}/members/${button.dataset.registrationId}`, { method: "DELETE" });
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) { showNotice(error.message, true); }
+    }));
+    document.querySelector("#generate-tournament-matches").addEventListener("click", async () => {
+      if (!window.confirm("Den Spielplan jetzt erzeugen? Teams und Aufstellungen können danach nicht mehr geändert werden.")) return;
+      try {
+        const generated = await api(`/api/camps/${campId}/tournaments/${tournamentId}/generate-matches`, {
+          method: "POST", body: "{}"
+        });
+        showNotice(`${generated.matchCount} Spiele in ${generated.roundCount} Runden erstellt.`);
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) { showNotice(error.message, true); }
+    });
+    document.querySelectorAll(".save-tournament-match").forEach((button) => button.addEventListener("click", async () => {
+      const row = button.closest("[data-match-id]");
+      const homeScore = row.querySelector('[name="homeScore"]').value;
+      const awayScore = row.querySelector('[name="awayScore"]').value;
+      const currentMatch = tournament.matches.find((match) => match.id === button.dataset.id);
+      const updatedHomeScore = homeScore === "" ? null : Number(homeScore);
+      const updatedAwayScore = awayScore === "" ? null : Number(awayScore);
+      if ((updatedHomeScore === null) !== (updatedAwayScore === null)) {
+        showNotice("Bitte beide Tore eintragen oder beide Ergebnisfelder leeren.", true);
+        return;
+      }
+      const oldWinner = currentMatch.homeScore === null || currentMatch.awayScore === null ? null
+        : currentMatch.homeScore > currentMatch.awayScore ? currentMatch.homeTeamId : currentMatch.awayTeamId;
+      const newWinner = updatedHomeScore === null || updatedAwayScore === null ? null
+        : updatedHomeScore > updatedAwayScore ? currentMatch.homeTeamId : currentMatch.awayTeamId;
+      const hasScoredResult = (match) => match.homeScore !== null || match.awayScore !== null;
+      const resetDependent = oldWinner !== newWinner && (
+        tournament.system === "singleElimination"
+          ? tournament.matches.some((match) => match.round > currentMatch.round && hasScoredResult(match))
+          : tournament.system === "worldCup" && currentMatch.bracket === "winners"
+            ? tournament.matches.some((match) => hasScoredResult(match) &&
+              ((match.bracket === "winners" && match.round > currentMatch.round) ||
+                (match.bracket === "thirdPlace" && match.round < Math.max(...tournament.matches
+                  .filter((candidate) => candidate.bracket === "winners").map((candidate) => candidate.round)))))
+          : tournament.system === "doubleElimination" && tournament.matches.some((match) => {
+            if (!hasScoredResult(match)) return false;
+            if (currentMatch.bracket === "winners") {
+              const firstAffectedLosersRound = currentMatch.round === 1 ? 1 : 2 * currentMatch.round - 2;
+              return (match.bracket === "winners" && match.round > currentMatch.round) ||
+                (match.bracket === "losers" && match.round >= firstAffectedLosersRound) ||
+                match.bracket === "final";
+            }
+            if (currentMatch.bracket === "losers") {
+              return (match.bracket === "losers" && match.round > currentMatch.round) || match.bracket === "final";
+            }
+            return match.bracket === "final" && match.round > currentMatch.round;
+          })
+      );
+      if (resetDependent && !window.confirm("Der geänderte Sieger macht spätere Ergebnisse ungültig. Alle Ergebnisse der späteren Runden werden zurückgesetzt. Fortfahren?")) return;
+      button.disabled = true;
+      button.textContent = "Speichert…";
+      try {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/matches/${button.dataset.id}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            homeScore: updatedHomeScore,
+            awayScore: updatedAwayScore,
+            court: Number(row.querySelector('[name="court"]').value),
+            resetDependent
+          })
+        });
+        showNotice(resetDependent ? "Spielstand gespeichert; spätere Runden wurden zurückgesetzt." : "Spielstand gespeichert.");
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) {
+        button.disabled = false;
+        button.textContent = "Speichern";
+        showNotice(error.message, true);
+      }
+    }));
+    return;
+  }
+
+  appRoot.innerHTML = `
+    ${campMenuMarkup(camp, "tournaments")}
+    <section class="camp-content camp-module-content">
+      <section class="page-heading"><div><h2>Turniere</h2><p class="muted">Liga-Spielpläne, Spielergebnisse und Tabellen für dieses Camp verwalten.</p></div></section>
+      <form id="create-tournament" class="panel"><h3>Turnier anlegen</h3><div class="form-grid">
+        <div class="field"><label for="tournament-name">Name</label><input id="tournament-name" name="name" maxlength="120" required placeholder="z. B. Abschlussturnier"></div>
+        <div class="field"><label for="tournament-system">System</label><select id="tournament-system" name="system"><option value="roundRobin">Liga / Round-Robin</option><option value="singleElimination">Einfaches K.-o.</option><option value="doubleElimination">Double-K.-o.</option><option value="worldCup">WM-Modus</option></select></div>
+        <div class="field"><label for="tournament-team-count">Anzahl Teams</label><input id="tournament-team-count" name="teamCount" type="number" min="2" max="32" value="4" required></div>
+        <div class="field"><label for="tournament-team-size">Mannschaftsgröße</label><input id="tournament-team-size" name="teamSize" type="number" min="1" max="30" value="8" required></div>
+        <div class="field"><label for="tournament-venue-count">Verfügbare Plätze</label><input id="tournament-venue-count" name="venueCount" type="number" min="1" max="32" value="2" required></div>
+        <div class="field world-cup-setting" hidden><label for="tournament-group-size">Teams pro Gruppe (max.)</label><input id="tournament-group-size" name="groupSize" type="number" min="2" max="16" value="4"></div>
+        <div class="field world-cup-setting" hidden><label for="tournament-qualifiers">Qualifizierte je Gruppe</label><input id="tournament-qualifiers" name="qualifiersPerGroup" type="number" min="1" max="16" value="2"></div>
+        <div class="field"><label for="tournament-start-date">Turniertag</label><input id="tournament-start-date" name="startDate" type="date" value="${escapeHtml(camp.startsOn)}" required></div>
+        <div class="field"><label for="tournament-start-time">Startzeit</label><input id="tournament-start-time" name="startTime" type="time" value="09:00" required></div>
+        <div class="field"><label for="tournament-match-duration">Minuten je Partie</label><input id="tournament-match-duration" name="matchDurationMinutes" type="number" min="1" max="300" value="15" required></div>
+        <div class="field"><label for="tournament-break">Wechsel-/Pufferzeit je Feld</label><input id="tournament-break" name="breakMinutes" type="number" min="0" max="240" value="5" required></div>
+      </div><div class="form-actions"><button class="button primary" type="submit">Turnier erstellen</button></div></form>
+      ${result.tournaments.length ? `<div class="table-wrap"><table><thead><tr><th>Turnier</th><th>Teams</th><th>Spiele</th><th>Aktionen</th></tr></thead><tbody>
+        ${result.tournaments.map((tournament) => `<tr><td>${escapeHtml(tournament.name)}</td><td>${tournament.actualTeamCount}/${tournament.teamCount}</td><td>${tournament.matchCount}</td><td>
+          <div class="actions"><button class="button open-tournament" data-id="${tournament.id}">Öffnen</button><button class="button danger delete-tournament" data-id="${tournament.id}">Löschen</button></div></td></tr>`).join("")}
+      </tbody></table></div>` : `<div class="panel empty">Noch keine Turniere angelegt.</div>`}
+    </section>`;
+  wireCampMenu(campId, "tournaments");
+  const systemPicker = document.querySelector("#tournament-system");
+  const updateWorldCupFields = () => document.querySelectorAll(".world-cup-setting")
+    .forEach((field) => { field.hidden = systemPicker.value !== "worldCup"; });
+  systemPicker.addEventListener("change", updateWorldCupFields);
+  updateWorldCupFields();
+  document.querySelector("#create-tournament").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    try {
+      const created = await api(`/api/camps/${campId}/tournaments`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: values.get("name"),
+          system: values.get("system"),
+          teamCount: Number(values.get("teamCount")),
+          teamSize: Number(values.get("teamSize")),
+          venueCount: Number(values.get("venueCount")),
+          groupSize: Number(values.get("groupSize")),
+          qualifiersPerGroup: Number(values.get("qualifiersPerGroup")),
+          matchDurationMinutes: Number(values.get("matchDurationMinutes")),
+          breakMinutes: Number(values.get("breakMinutes")),
+          startDate: values.get("startDate"),
+          startTime: values.get("startTime")
+        })
+      });
+      showNotice("Turnier erstellt.");
+      navigateCampModule(campId, "tournaments", created.tournament.id);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelectorAll(".open-tournament").forEach((button) => button.addEventListener("click", () =>
+    navigateCampModule(campId, "tournaments", button.dataset.id)));
+  document.querySelectorAll(".delete-tournament").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Turnier einschließlich Teams, Spielen und Ergebnissen löschen?")) return;
+    try {
+      await api(`/api/camps/${campId}/tournaments/${button.dataset.id}`, { method: "DELETE" });
+      showNotice("Turnier gelöscht.");
+      await renderCampTournaments(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+}
+
+function renderGroupPreview(teams, options) {
+  const container = document.querySelector("#group-preview");
+  const mode = document.querySelector("#group-mode").value;
+  const eventDate = document.querySelector("#group-event-date").value;
+  container.innerHTML = `
+    <section class="panel group-preview">
+      <div class="group-section-heading"><div><h3>Teamvorschau</h3><p class="muted">Ziehe Personen zwischen Teams oder nutze die Team-Auswahl neben dem Namen.</p></div>
+        <button type="button" class="button primary" id="save-groups">${options.sessionId ? "Sitzung aktualisieren" : "Gruppierung speichern"}</button></div>
+      <div class="group-teams">${teams.map((team, teamIndex) => `
+        <article class="group-team" data-team-index="${teamIndex}">
+          <div class="group-team-heading"><input class="group-team-name" maxlength="80" aria-label="Teamname" value="${escapeHtml(team.name)}">
+            <span class="pill">${team.members.length} ${team.members.length === 1 ? "Person" : "Personen"}</span></div>
+          <div class="team-stats"><span>Skill gesamt: <strong>${team.members.reduce((sum, person) => sum + Number(mode === "temporarySkill" ? person.temporarySkill ?? person.skill : person.skill), 0)}</strong></span>
+            <span>Ø Alter: <strong>${team.members.length ? (team.members.reduce((sum, person) => sum + groupAge(person.birthDate, eventDate), 0) / team.members.length).toFixed(1) : "–"}</strong></span></div>
+          <div class="group-member-list" data-team-index="${teamIndex}">
+            ${team.members.map((member) => groupMemberMarkup(member, teamIndex, teams.length)).join("")}
+          </div>
+        </article>`).join("")}</div>
+    </section>`;
+
+  const redraw = () => renderGroupPreview(teams, options);
+  container.querySelectorAll(".group-member").forEach((memberElement) => {
+    memberElement.addEventListener("dragstart", (event) => {
+      event.dataTransfer.setData("text/plain", memberElement.dataset.registrationId);
+      event.dataTransfer.effectAllowed = "move";
+    });
+    memberElement.querySelector(".member-team-select").addEventListener("change", (event) => {
+      moveGroupMember(teams, memberElement.dataset.registrationId, Number(event.currentTarget.value));
+      redraw();
+    });
+  });
+  container.querySelectorAll(".group-member-list").forEach((list) => {
+    list.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+    });
+    list.addEventListener("drop", (event) => {
+      event.preventDefault();
+      moveGroupMember(teams, event.dataTransfer.getData("text/plain"), Number(list.dataset.teamIndex));
+      redraw();
+    });
+  });
+  container.querySelectorAll(".group-team-name").forEach((input, teamIndex) => input.addEventListener("input", () => {
+    teams[teamIndex].name = input.value;
+  }));
+  container.querySelector("#save-groups").addEventListener("click", async () => {
+    const name = document.querySelector("#group-name").value.trim();
+    if (!name) {
+      showNotice("Bitte einen Namen für die Gruppierung eingeben.", true);
+      document.querySelector("#group-name").focus();
+      return;
+    }
+    const payload = {
+      name,
+      mode,
+      eventDate,
+      teamCount: teams.length,
+      teams: teams.map((team, index) => ({
+        name: container.querySelectorAll(".group-team-name")[index].value.trim(),
+        members: team.members.map((member) => ({
+          registrationId: member.registrationId,
+          temporarySkill: member.temporarySkill === null ? null : Number(member.temporarySkill)
+        }))
+      }))
+    };
+    try {
+      await api(options.sessionId
+        ? `/api/camps/${options.campId}/groups/${options.sessionId}`
+        : `/api/camps/${options.campId}/groups`, {
+        method: options.sessionId ? "PUT" : "POST",
+        body: JSON.stringify(payload)
+      });
+      showNotice(options.sessionId ? "Gruppierung aktualisiert." : "Gruppierung gespeichert.");
+      options.onSaved();
+    } catch (error) { showNotice(error.message, true); }
+  });
+}
+
+function groupMemberMarkup(member, teamIndex, teamCount) {
+  return `<div class="group-member" draggable="true" data-registration-id="${member.registrationId}">
+    <span class="drag-grip" aria-hidden="true">⠿</span>
+    <span class="group-member-name">${escapeHtml(member.lastName)}, ${escapeHtml(member.firstName)} <small>Alter ${groupAge(member.birthDate, document.querySelector("#group-event-date").value)} · Skill ${member.skill}</small></span>
+    <select class="member-team-select" aria-label="Team für ${escapeHtml(member.firstName)} ${escapeHtml(member.lastName)}">
+      ${Array.from({ length: teamCount }, (_, index) => `<option value="${index}" ${index === teamIndex ? "selected" : ""}>Team ${index + 1}</option>`).join("")}
+    </select>
+  </div>`;
+}
+
+function moveGroupMember(teams, registrationId, toTeamIndex) {
+  let member;
+  for (const team of teams) {
+    const index = team.members.findIndex((item) => item.registrationId === registrationId);
+    if (index !== -1) {
+      [member] = team.members.splice(index, 1);
+      break;
+    }
+  }
+  if (member && teams[toTeamIndex]) teams[toTeamIndex].members.push(member);
+}
+
+function groupAge(birthDate, eventDate) {
+  const [birthYear, birthMonth, birthDay] = birthDate.split("-").map(Number);
+  const [eventYear, eventMonth, eventDay] = eventDate.split("-").map(Number);
+  return eventYear - birthYear - (eventMonth < birthMonth || (eventMonth === birthMonth && eventDay < birthDay) ? 1 : 0);
+}
+
+function groupModeLabel(mode) {
+  return ({ skill: "Skill", temporarySkill: "Event-Skill", age: "Alter", random: "Zufall" })[mode] ?? mode;
+}
+
+async function renderEmailManagement() {
+  const settings = await api("/api/admin/email-settings");
+  const templateLabels = {
+    receipt: "Eingangsbestätigung",
+    approved: "Aufnahmebestätigung",
+    rejected: "Ablehnung"
+  };
+  const campaigns = settings.campaigns.map((campaign) => `<tr>
+    <td>${escapeHtml(campaign.subject)}</td><td>${dateTime(campaign.createdAt)}</td>
+    <td>${campaign.sentCount}/${campaign.recipientCount}</td>
+    <td>${escapeHtml(campaign.audience === "newsletter" ? "Newsletter" : campaign.audience === "all" ? "Alle Camps" :
+      campaign.audience === "paid" ? `${campaign.campTitle || "Camp"} · bezahlt` :
+        campaign.audience === "unpaid" ? `${campaign.campTitle || "Camp"} · nicht bezahlt` :
+          campaign.campTitle || "Camp")}</td>
+    <td>${campaign.failedCount ? `${campaign.failedCount} fehlgeschlagen` : campaign.status === "sent" ? "Versendet" : "Fehlgeschlagen"}</td>
+  </tr>`).join("");
+  appRoot.innerHTML = `
+    <section class="page-heading"><div><h1>E-Mail & Newsletter</h1>
+      <p class="muted">Automatische Camp-Mails anpassen und Neuigkeiten an bestätigte Newsletter-Abos senden.</p></div>
+      <button class="button" id="email-users">Benutzerverwaltung</button></section>
+    <section class="panel newsletter-compose"><div class="toolbar"><div><h2>E-Mail verfassen</h2>
+      <p class="muted">Wähle zwingend eine Empfängergruppe. Werbung/Neuigkeiten gehen ausschließlich an bestätigte Newsletter-Abos; Camp-Gruppen sind für organisatorische Mitteilungen.</p></div></div>
+      <form id="newsletter-import-form" class="newsletter-import-form">
+        <div class="field full"><label for="newsletter-import-addresses">E-Mail-Adressen zum Newsletter hinzufügen</label>
+          <textarea id="newsletter-import-addresses" name="addresses" rows="3" maxlength="30000"
+            placeholder="name@example.de; zweiter@example.de" required ${settings.smtpConfigured ? "" : "disabled"}></textarea>
+          <span class="muted">Mit Semikolon oder Zeilenumbruch trennen. Für jede neue oder abgemeldete Adresse wird eine Bestätigungsmail versendet. Der Import aktiviert kein Abo ohne Bestätigung.</span></div>
+        <div class="form-actions"><button class="button" type="submit" ${settings.smtpConfigured ? "" : "disabled"}>E-Mail-Adressen zum Newsletter hinzufügen</button></div>
+      </form>
+      <form id="newsletter-compose-form"><div class="form-grid">
+        <div class="field full"><label for="newsletter-audience">Empfängergruppe <span aria-hidden="true">*</span></label>
+          <select id="newsletter-audience" name="audience" required ${settings.smtpConfigured ? "" : "disabled"}>
+            <option value="">Bitte auswählen …</option>
+            <option value="all">An alle (aktive Camp-Anmeldungen aller Camps)</option>
+            <option value="camp">An alle Camp-Mitglieder</option>
+            <option value="paid">An alle Camp-Mitglieder im Zustand bezahlt</option>
+            <option value="unpaid">An alle Camp-Mitglieder im Zustand nicht bezahlt</option>
+            <option value="newsletter">An alle aus dem Newsletter (bestätigte Abos)</option>
+          </select></div>
+        <div class="field full" id="newsletter-camp-field" hidden><label for="newsletter-camp">Camp auswählen <span aria-hidden="true">*</span></label>
+          <select id="newsletter-camp" ${settings.smtpConfigured ? "" : "disabled"}>
+            <option value="">Bitte Camp auswählen …</option>
+            ${settings.camps.map((camp) => `<option value="${camp.id}">${escapeHtml(camp.title)}</option>`).join("")}
+          </select></div>
+        <p id="newsletter-audience-count" class="muted full">Bitte eine Empfängergruppe auswählen.</p>
+        <div class="field full"><label for="newsletter-subject">Betreff</label>
+          <input id="newsletter-subject" name="subject" maxlength="200" required ${settings.smtpConfigured ? "" : "disabled"}></div>
+        <div class="field full"><label for="newsletter-body">Nachricht</label>
+          <textarea id="newsletter-body" name="body" rows="14" maxlength="20000" required ${settings.smtpConfigured ? "" : "disabled"}></textarea>
+          <span class="muted">Markdown: # Überschrift · **fett** · *kursiv* · - Liste · [Link](https://…) · Absätze mit Leerzeile trennen. HTML-Code wird als Text behandelt.</span></div>
+        <div class="field full newsletter-image-tools"><label for="newsletter-image-file">Bild einfügen (JPEG, PNG oder GIF, max. 4 MB)</label>
+          <input id="newsletter-image-file" type="file" accept="image/jpeg,image/png,image/gif" ${settings.smtpConfigured ? "" : "disabled"}>
+          <label for="newsletter-image-alt">Alternativtext</label>
+          <input id="newsletter-image-alt" maxlength="200" placeholder="Kurze Bildbeschreibung">
+          <div class="actions"><button class="button" type="button" id="newsletter-insert-image" ${settings.smtpConfigured ? "" : "disabled"}>Bild hochladen und an Cursorposition einfügen</button></div>
+          <span class="muted">Das Bild wird beim Versand direkt in die E-Mail eingebettet.</span></div>
+      </div>
+      <details class="newsletter-preview"><summary>Vorschau</summary>
+        <h3 id="newsletter-preview-subject">Betreff-Vorschau</h3>
+        <article id="newsletter-preview-body" class="newsletter-preview-body"></article></details>
+      <div class="form-actions"><button class="button primary" type="submit"
+        id="newsletter-send" disabled>E-Mail senden</button></div>
+      ${settings.smtpConfigured ? "" : `<p class="muted">SMTP ist nicht konfiguriert; der Versand ist deaktiviert.</p>`}
+    </form></section>
+    <section class="toolbar"><h2>Automatische Camp-E-Mails</h2></section>
+    <p class="muted">Platzhalter stehen in doppelten geschweiften Klammern. Dynamische Camp- und Anmeldedaten bleiben dadurch erhalten.</p>
+    ${Object.entries(templateLabels).map(([type, label]) => {
+      const template = settings.templates[type];
+      const variables = Object.entries(settings.placeholders[type]).map(([key, description]) =>
+        `<li><code>{{${escapeHtml(key)}}}</code> – ${escapeHtml(description)}</li>`).join("");
+      return `<section class="panel email-template-panel"><h3>${label}</h3>
+        <form class="email-template-form" data-type="${type}"><div class="form-grid">
+          <div class="field full"><label for="mail-subject-${type}">Betreff</label>
+            <input id="mail-subject-${type}" name="subject" maxlength="200" required value="${escapeHtml(template.subject)}"></div>
+          <div class="field full"><label for="mail-body-${type}">Nachricht</label>
+            <textarea id="mail-body-${type}" name="body" rows="10" maxlength="20000" required>${escapeHtml(template.body)}</textarea></div>
+        </div><details><summary>Verfügbare Platzhalter</summary><ul>${variables}</ul></details>
+        <div class="form-actions"><button class="button primary" type="submit">Vorlage speichern</button></div></form>
+      </section>`;
+    }).join("")}
+    <section class="toolbar"><h2>Letzte E-Mails</h2></section>
+    ${campaigns ? `<div class="table-wrap"><table><thead><tr><th>Betreff</th><th>Gesendet am</th><th>Erfolgreich</th><th>Empfängergruppe</th><th>Status</th></tr></thead><tbody>${campaigns}</tbody></table></div>` :
+      `<div class="panel empty">Noch keine E-Mails versendet.</div>`}`;
+  document.querySelector("#email-users").addEventListener("click", () => navigateAppRoute("users"));
+  const newsletterForm = document.querySelector("#newsletter-compose-form");
+  const subjectInput = newsletterForm.querySelector("#newsletter-subject");
+  const bodyInput = newsletterForm.querySelector("#newsletter-body");
+  const previewSubject = newsletterForm.querySelector("#newsletter-preview-subject");
+  const previewBody = newsletterForm.querySelector("#newsletter-preview-body");
+  const audienceSelect = newsletterForm.querySelector("#newsletter-audience");
+  const campField = newsletterForm.querySelector("#newsletter-camp-field");
+  const campSelect = newsletterForm.querySelector("#newsletter-camp");
+  const recipientCount = newsletterForm.querySelector("#newsletter-audience-count");
+  const sendButton = newsletterForm.querySelector("#newsletter-send");
+  const importForm = document.querySelector("#newsletter-import-form");
+  let currentRecipientCount = 0;
+  let currentMissingEmailCount = 0;
+  let audienceRequest = 0;
+  let previewRequest = 0;
+  let previewTimer;
+  const updateAudience = async () => {
+    const requestId = ++audienceRequest;
+    const audience = audienceSelect.value;
+    const campAudience = ["camp", "paid", "unpaid"].includes(audience);
+    campField.hidden = !campAudience;
+    campSelect.required = campAudience;
+    if (!campAudience) campSelect.value = "";
+    sendButton.disabled = true;
+    if (!audience || (campAudience && !campSelect.value)) {
+      currentRecipientCount = 0;
+      currentMissingEmailCount = 0;
+      recipientCount.textContent = campAudience ? "Bitte ein Camp auswählen." : "Bitte eine Empfängergruppe auswählen.";
+      return;
+    }
+    const query = new URLSearchParams({ audience });
+    if (campAudience) query.set("campId", campSelect.value);
+    try {
+      const result = await api(`/api/admin/newsletter/audience?${query.toString()}`);
+      if (requestId !== audienceRequest) return;
+      currentRecipientCount = result.recipientCount;
+      currentMissingEmailCount = result.missingEmailCount;
+      recipientCount.textContent = `Empfänger: ${currentRecipientCount}` +
+        (currentMissingEmailCount ? ` · ${currentMissingEmailCount} aktive Anmeldung(en) ohne E-Mail-Adresse` : "") + ".";
+      sendButton.disabled = !settings.smtpConfigured || currentRecipientCount === 0;
+      sendButton.textContent = audience === "newsletter" ? "An bestätigte Newsletter-Abos senden" : "Camp-Mitteilung senden";
+    } catch (error) {
+      if (requestId !== audienceRequest) return;
+      currentRecipientCount = 0;
+      sendButton.disabled = true;
+      recipientCount.textContent = error.message;
+      showNotice(error.message, true);
+    }
+  };
+  const updatePreview = () => {
+    previewSubject.textContent = subjectInput.value || "Betreff-Vorschau";
+    const requestId = ++previewRequest;
+    window.clearTimeout(previewTimer);
+    previewTimer = window.setTimeout(async () => {
+      try {
+        const result = await api("/api/admin/newsletter/preview", {
+          method: "POST",
+          body: JSON.stringify({ body: bodyInput.value })
+        });
+        if (requestId === previewRequest) previewBody.innerHTML = result.html;
+      } catch (error) {
+        if (requestId === previewRequest) {
+          previewBody.textContent = error.message;
+          showNotice(error.message, true);
+        }
+      }
+    }, 180);
+  };
+  newsletterForm.addEventListener("input", updatePreview);
+  audienceSelect.addEventListener("change", updateAudience);
+  campSelect.addEventListener("change", updateAudience);
+  updateAudience();
+  importForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const addresses = importForm.querySelector("#newsletter-import-addresses");
+    const button = importForm.querySelector("button[type=submit]");
+    if (!window.confirm("Für alle neuen oder abgemeldeten Adressen werden Bestätigungsmails angefordert. Fortfahren?")) return;
+    button.disabled = true;
+    try {
+      const result = await api("/api/admin/newsletter/import", {
+        method: "POST",
+        body: JSON.stringify({ addresses: addresses.value })
+      });
+      addresses.value = "";
+      if (result.failedAddresses.length) {
+        showNotice(`${result.message} Fehlgeschlagen: ${result.failedAddresses.map((item) => item.email).join(", ")}`, true);
+      } else showNotice(result.message);
+      await renderEmailManagement();
+    } catch (error) { showNotice(error.message, true); }
+    finally { button.disabled = !settings.smtpConfigured; }
+  });
+  newsletterForm.querySelector("#newsletter-insert-image").addEventListener("click", async () => {
+    const imageInput = newsletterForm.querySelector("#newsletter-image-file");
+    const imageFile = imageInput.files[0];
+    if (!imageFile) {
+      showNotice("Bitte zuerst ein Bild auswählen.", true);
+      return;
+    }
+    if (imageFile.size > 4 * 1024 * 1024) {
+      showNotice("Das Bild darf höchstens 4 MB groß sein.", true);
+      return;
+    }
+    const button = newsletterForm.querySelector("#newsletter-insert-image");
+    button.disabled = true;
+    try {
+      const upload = new FormData();
+      upload.append("image", imageFile);
+      const result = await api("/api/admin/newsletter/images", { method: "POST", body: upload });
+      const altText = newsletterForm.querySelector("#newsletter-image-alt").value.trim() ||
+        imageFile.name.replace(/\.[^.]+$/, "");
+      const marker = `![${altText.replace(/[\]\r\n]/g, " ")}](newsletter-image:${result.id})`;
+      const start = bodyInput.selectionStart;
+      const end = bodyInput.selectionEnd;
+      bodyInput.setRangeText(marker, start, end, "end");
+      bodyInput.focus();
+      updatePreview();
+      imageInput.value = "";
+      showNotice("Bild eingefügt. Es wird beim Newsletter-Versand eingebettet.");
+    } catch (error) { showNotice(error.message, true); }
+    finally { button.disabled = !settings.smtpConfigured; }
+  });
+  newsletterForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const audience = audienceSelect.value;
+    const campaignLabel = audience === "newsletter" ? "Newsletter" : "Camp-Mitteilung";
+    if (!window.confirm(`${campaignLabel} an ${currentRecipientCount} Empfänger senden?`)) return;
+    try {
+      const result = await api("/api/admin/newsletter/send", {
+        method: "POST",
+        body: JSON.stringify({
+          subject: subjectInput.value,
+          body: bodyInput.value,
+          audience,
+          ...(campSelect.value ? { campId: campSelect.value } : {})
+        })
+      });
+      const failedRecipientSummary = result.failedRecipients.slice(0, 5)
+        .map((item) => `${item.email}: ${item.error}`).join("; ");
+      showNotice(failedRecipientSummary ? `${result.message} ${failedRecipientSummary}` : result.message, result.failedCount > 0);
+      await renderEmailManagement();
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelectorAll(".email-template-form").forEach((form) => form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const formData = new FormData(form);
+    try {
+      await api(`/api/admin/email-templates/${form.dataset.type}`, {
+        method: "PUT",
+        body: JSON.stringify({ subject: formData.get("subject"), body: formData.get("body") })
+      });
+      showNotice(`${templateLabels[form.dataset.type]} gespeichert.`);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+}
+
+async function renderUsers() {
+  const [{ users }, smtp] = await Promise.all([
+    api("/api/admin/users"),
+    api("/api/admin/smtp-status")
+  ]);
+  appRoot.innerHTML = `
+    <section class="page-heading"><div><h1>Benutzerverwaltung</h1><p class="muted">Konten und Rollen für Mitarbeitende verwalten.</p></div>
+      <button class="button" id="users-dashboard">Zum Dashboard</button></section>
+    <section class="panel form-card admin-smtp-panel"><h2>E-Mail-Versand (SMTP)</h2>
+      <p class="muted">Status: <strong id="smtp-status">${smtp.configured ? "Konfiguration vorhanden" : "Nicht konfiguriert"}</strong>.
+        Zugangsdaten werden ausschließlich auf dem Server verwaltet.</p>
+      <form id="smtp-test-form"><div class="form-grid">
+        <div class="field full"><label for="smtp-test-email">Testmail senden an</label>
+          <input id="smtp-test-email" name="email" type="email" maxlength="254" autocomplete="email" required
+            ${smtp.configured ? "" : "disabled"}></div>
+      </div><div class="form-actions"><button class="button primary" type="submit" ${smtp.configured ? "" : "disabled"}>Verbindung prüfen und Testmail senden</button></div></form>
+      <p id="smtp-test-result" class="muted" role="status" aria-live="polite"></p>
+    </section>
+    <section class="panel form-card"><h2>Benutzerkonto anlegen</h2>
+      <form id="create-user-form"><div class="form-grid">
+        <div class="field"><label for="new-username">Benutzername</label><input id="new-username" name="username" required minlength="3" maxlength="80" autocomplete="off"></div>
+        <div class="field"><label for="new-role">Rolle</label><select id="new-role" name="role"><option value="user">Benutzer</option><option value="admin">Administrator</option></select></div>
+        <div class="field full"><label for="new-user-password">Startpasswort (mindestens 12 Zeichen)</label><input id="new-user-password" name="password" type="password" required minlength="12" maxlength="200" autocomplete="new-password"></div>
+      </div><div class="form-actions"><button class="button primary" type="submit">Konto anlegen</button></div></form>
+    </section>
+    <section class="toolbar"><h2>Konten</h2></section>
+    ${users.length ? `<div class="table-wrap"><table><thead><tr><th>Benutzername</th><th>Rolle</th><th>Angelegt</th><th>Aktionen</th></tr></thead><tbody>
+      ${users.map((user) => `<tr><td>${escapeHtml(user.username)}${user.id === currentUser.id ? " (du)" : ""}</td>
+        <td><select class="user-role" data-id="${user.id}" aria-label="Rolle für ${escapeHtml(user.username)}">
+          <option value="user" ${user.role === "user" ? "selected" : ""}>Benutzer</option>
+          <option value="admin" ${user.role === "admin" ? "selected" : ""}>Administrator</option></select></td>
+        <td>${dateTime(user.createdAt)}</td>
+        <td><div class="actions">${user.id !== currentUser.id ? `<button class="button reset-user-password" data-id="${user.id}">Passwort zurücksetzen</button><button class="button danger delete-user" data-id="${user.id}">Löschen</button>` : "Eigenes Passwort über „Passwort ändern“ aktualisieren"}</div></td>
+      </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine Benutzerkonten vorhanden.</div>`}`;
+  document.querySelector("#users-dashboard").addEventListener("click", renderDashboard);
+  document.querySelector("#smtp-test-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const result = document.querySelector("#smtp-test-result");
+    const button = event.currentTarget.querySelector('button[type="submit"]');
+    button.disabled = true;
+    result.textContent = "SMTP-Verbindung wird geprüft und Testmail gesendet …";
+    try {
+      await api("/api/admin/smtp-test", {
+        method: "POST",
+        body: JSON.stringify({ email: form.get("email") })
+      });
+      result.textContent = "SMTP-Verbindung erfolgreich; Testmail wurde versendet.";
+      showNotice("SMTP-Testmail erfolgreich versendet.");
+    } catch (error) {
+      result.textContent = error.message;
+      showNotice(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+  document.querySelector("#create-user-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      await api("/api/admin/users", {
+        method: "POST",
+        body: JSON.stringify({
+          username: form.get("username"),
+          password: form.get("password"),
+          role: form.get("role")
+        })
+      });
+      showNotice("Benutzerkonto angelegt.");
+      await renderUsers();
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelectorAll(".user-role").forEach((select) => select.addEventListener("change", async () => {
+    try {
+      await api(`/api/admin/users/${select.dataset.id}/role`, {
+        method: "PATCH",
+        body: JSON.stringify({ role: select.value })
+      });
+      if (select.dataset.id === currentUser.id) {
+        currentUser.role = select.value;
+        setNav();
+      }
+      showNotice("Benutzerrolle aktualisiert.");
+      await renderUsers();
+    } catch (error) {
+      showNotice(error.message, true);
+      await renderUsers();
+    }
+  }));
+  document.querySelectorAll(".reset-user-password").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Ein neues temporäres Passwort erzeugen? Bestehende Sitzungen dieses Kontos werden beendet.")) return;
+    try {
+      const result = await api(`/api/admin/users/${button.dataset.id}/reset-password`, { method: "POST", body: "{}" });
+      window.prompt("Dieses temporäre Passwort jetzt sicher übergeben. Es wird nicht erneut angezeigt:", result.temporaryPassword);
+      showNotice("Passwort zurückgesetzt; bestehende Sitzungen wurden beendet.");
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  document.querySelectorAll(".delete-user").forEach((button) => button.addEventListener("click", async () => {
+    if (!window.confirm("Benutzerkonto endgültig löschen?")) return;
+    try {
+      await api(`/api/admin/users/${button.dataset.id}`, { method: "DELETE" });
+      showNotice("Benutzerkonto gelöscht.");
+      await renderUsers();
+    } catch (error) { showNotice(error.message, true); }
+  }));
+}
+
+function renderPasswordForm() {
+  appRoot.innerHTML = `
+    <section class="panel form-card"><h1>Passwort ändern</h1>
+      <form id="password-form">
+        <div class="field"><label for="current-password">Aktuelles Passwort</label><input id="current-password" name="currentPassword" type="password" autocomplete="current-password" required></div>
+        <div class="field" style="margin-top:.8rem"><label for="new-password">Neues Passwort (mindestens 12 Zeichen)</label><input id="new-password" name="newPassword" type="password" autocomplete="new-password" minlength="12" maxlength="200" required></div>
+        <div class="form-actions"><button class="button" type="button" id="password-cancel">Abbrechen</button><button class="button primary" type="submit">Passwort speichern</button></div>
+      </form>
+    </section>`;
+  document.querySelector("#password-cancel").addEventListener("click", () => restoreAppRoute());
+  document.querySelector("#password-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    try {
+      const result = await api("/api/auth/password", {
+        method: "POST",
+        body: JSON.stringify({
+          currentPassword: form.get("currentPassword"),
+          newPassword: form.get("newPassword")
+        })
+      });
+      csrfToken = result.csrfToken;
+      showNotice("Passwort geändert. Andere Sitzungen dieses Kontos wurden beendet.");
+      await restoreAppRoute();
+    } catch (error) { showNotice(error.message, true); }
+  });
+}
+
+function renderCampForm(camp = null) {
+  const value = (key, fallback = "") => escapeHtml(camp?.[key] ?? fallback);
+  appRoot.innerHTML = `
+    <section class="panel form-card">
+      <h1>${camp ? "Camp bearbeiten" : "Camp anlegen"}</h1>
+      <form id="camp-form">
+        <div class="form-grid">
+          <div class="field full"><label for="title">Titel</label><input id="title" name="title" required maxlength="120" value="${value("title")}"></div>
+          <div class="field full"><label for="location">Veranstaltungsort</label><input id="location" name="location" required maxlength="160" value="${value("location")}"></div>
+          <div class="field"><label for="startsOn">Beginn</label><input id="startsOn" name="startsOn" type="date" required value="${value("startsOn")}"></div>
+          <div class="field"><label for="endsOn">Ende</label><input id="endsOn" name="endsOn" type="date" required value="${value("endsOn")}"></div>
+          <div class="field"><label for="memberFee">Gebühr Mitglied (€)</label><input id="memberFee" name="memberFee" type="number" min="0" max="99999.99" step="0.01" required value="${value("memberFee", "0")}"></div>
+          <div class="field"><label for="nonMemberFee">Gebühr Nichtmitglied (€)</label><input id="nonMemberFee" name="nonMemberFee" type="number" min="0" max="99999.99" step="0.01" required value="${value("nonMemberFee", "0")}"></div>
+          <div class="field"><label for="dailyStart">Täglicher Beginn</label><input id="dailyStart" name="dailyStart" type="time" step="900" required value="${value("dailyStart", "08:00")}"></div>
+          <div class="field"><label for="dailyEnd">Tägliches Ende</label><input id="dailyEnd" name="dailyEnd" type="time" step="900" required value="${value("dailyEnd", "17:00")}"></div>
+          <div class="field full"><label for="description">Beschreibung</label><textarea id="description" name="description" maxlength="5000">${value("description")}</textarea></div>
+          <label class="check-field field full"><input type="checkbox" name="isPublic" ${camp?.isPublic ? "checked" : ""}> Camp auf der öffentlichen Startseite anzeigen</label>
+          <label class="check-field field full"><input type="checkbox" name="registrationOpen" ${camp?.registrationOpen ? "checked" : ""}> Online-Anfragen annehmen (setzt öffentliche Freigabe voraus)</label>
+          <div class="field full camp-payment-settings">
+            <h2>Zahlungsmöglichkeiten für dieses Camp</h2>
+            <label class="check-field"><input type="checkbox" id="bank-transfer-enabled" name="bankTransferEnabled" ${camp?.bankTransferEnabled ? "checked" : ""}> Überweisung anbieten</label>
+            <div class="form-grid payment-fields" id="bank-transfer-fields" ${camp?.bankTransferEnabled ? "" : "hidden"}>
+              <div class="field"><label for="payment-recipient">Empfänger/in</label><input id="payment-recipient" name="paymentRecipient" maxlength="120" value="${value("paymentRecipient")}" ${camp?.bankTransferEnabled ? "required" : ""}></div>
+              <div class="field"><label for="payment-iban">IBAN</label><input id="payment-iban" name="paymentIban" maxlength="34" autocomplete="off" value="${value("paymentIban")}" ${camp?.bankTransferEnabled ? "required" : ""}></div>
+              <div class="field"><label for="payment-bic">BIC</label><input id="payment-bic" name="paymentBic" maxlength="11" autocomplete="off" value="${value("paymentBic")}" ${camp?.bankTransferEnabled ? "required" : ""}></div>
+              <div class="field"><label for="payment-reference">Verwendungszweck</label><input id="payment-reference" name="paymentReference" maxlength="140" value="${value("paymentReference")}" ${camp?.bankTransferEnabled ? "required" : ""}></div>
+            </div>
+            <div class="form-grid payment-fields">
+              <div class="field"><label for="payment-link-label">Zahlungslink-Anbieter (optional)</label><input id="payment-link-label" name="paymentLinkLabel" maxlength="40" placeholder="z. B. PayPal oder WERO" value="${value("paymentLinkLabel")}"></div>
+              <div class="field"><label for="payment-link-url">Zahlungslink (optional)</label><input id="payment-link-url" name="paymentLinkUrl" type="url" maxlength="500" placeholder="https://" value="${value("paymentLinkUrl")}"></div>
+            </div>
+            <label class="check-field"><input type="checkbox" name="cashPayment" ${camp?.cashPayment ? "checked" : ""}> Barzahlung am ersten Camptag anbieten</label>
+            <p class="muted">Bei freigeschalteter Online-Anmeldung muss mindestens eine Zahlungsart eingerichtet sein.</p>
+          </div>
+        </div>
+        <div class="form-actions"><button class="button" type="button" id="cancel">Abbrechen</button><button class="button primary" type="submit">Speichern</button></div>
+      </form>
+    </section>`;
+  document.querySelector("#cancel").addEventListener("click", () => {
+    if (camp && activeCampId === camp.id) renderCampHome(camp.id);
+    else renderDashboard();
+  });
+  document.querySelector("#camp-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const body = Object.fromEntries(form.entries());
+    body.memberFee = Number(body.memberFee);
+    body.nonMemberFee = Number(body.nonMemberFee);
+    body.isPublic = form.has("isPublic");
+    body.registrationOpen = form.has("registrationOpen");
+    body.bankTransferEnabled = form.has("bankTransferEnabled");
+    body.cashPayment = form.has("cashPayment");
+    try {
+      await api(camp ? `/api/camps/${camp.id}` : "/api/camps", {
+        method: camp ? "PUT" : "POST",
+        body: JSON.stringify(body)
+      });
+      showNotice(camp ? "Camp gespeichert." : "Camp angelegt.");
+      if (camp && activeCampId === camp.id) await renderCampHome(camp.id);
+      else await renderDashboard();
+    } catch (error) { showNotice(error.message, true); }
+  });
+  const bankTransferEnabled = document.querySelector("#bank-transfer-enabled");
+  bankTransferEnabled?.addEventListener("change", () => {
+    const fields = document.querySelector("#bank-transfer-fields");
+    fields.hidden = !bankTransferEnabled.checked;
+    fields.querySelectorAll("input").forEach((input) => {
+      input.required = bankTransferEnabled.checked;
+      input.disabled = !bankTransferEnabled.checked;
+    });
+  });
+}
+
+async function uploadLogo(campId) {
+  const picker = document.createElement("input");
+  picker.type = "file";
+  picker.accept = "image/jpeg,image/png,image/gif";
+  picker.addEventListener("change", async () => {
+    if (!picker.files?.[0]) return;
+    const form = new FormData();
+    form.append("logo", picker.files[0]);
+    try {
+      await api(`/api/camps/${campId}/logo`, { method: "POST", body: form });
+      showNotice("Camp-Logo gespeichert.");
+      if (activeCampId === campId) navigateCampModule(campId, "overview");
+      else await renderDashboard();
+    } catch (error) { showNotice(error.message, true); }
+  });
+  picker.click();
+}
+
+async function deleteCamp(campId) {
+  if (!window.confirm("Camp wirklich löschen? Verknüpfte Anmeldungen verhindern das Löschen.")) return;
+  try {
+    await api(`/api/camps/${campId}`, { method: "DELETE" });
+    if (activeCampId === campId) {
+      activeCampId = null;
+      sessionStorage.removeItem("activeCampId");
+    }
+    showNotice("Camp gelöscht.");
+    navigateAppRoute("dashboard");
+  } catch (error) { showNotice(error.message, true); }
+}
+
+async function logout() {
+  try {
+    await api("/api/auth/logout", { method: "POST" });
+    currentUser = null;
+    csrfToken = "";
+    activeCampId = null;
+    sessionStorage.removeItem("activeCampId");
+    window.history.replaceState(null, "", "/");
+    setNav();
+    await loadSession();
+  } catch (error) { showNotice(error.message, true); }
+}
+
+window.addEventListener("hashchange", () => {
+  if (!currentUser && window.location.hash === "#login") renderLogin();
+  else if (currentUser) restoreAppRoute().catch((error) => showNotice(error.message, true));
+});
+
+const galleryRoute = new URLSearchParams(window.location.search);
+const galleryUploadCampId = galleryRoute.get("gallery-upload");
+const galleryUploadToken = window.location.hash.slice(1);
+const galleryCampId = galleryRoute.get("gallery");
+const beamerRoute = window.location.pathname.match(/^\/turnier\/([^/]+)\/beamer\/?$/) ||
+  window.location.pathname.match(/^\/turnier-intern\/([^/]+)\/beamer\/?$/);
+const publicTournamentMatch = window.location.pathname.match(/^\/turnier\/([^/]+)\/?$/);
+if (beamerRoute) {
+  renderBeamer().catch((error) => {
+    appRoot.innerHTML = `<section class="panel"><h1>Beameransicht nicht verfügbar</h1><p>${escapeHtml(error.message)}</p></section>`;
+  });
+} else if (publicTournamentMatch) {
+  nav.hidden = true;
+  renderPublicTournament(decodeURIComponent(publicTournamentMatch[1])).catch((error) => {
+    appRoot.innerHTML = `<section class="panel"><h1>Turnier nicht verfügbar</h1><p>${escapeHtml(error.message)}</p>
+      <a class="button" href="/">Zur Startseite</a></section>`;
+  });
+} else if (galleryUploadCampId) {
+  window.history.replaceState(null, "", "/");
+  renderPublicGallery(galleryUploadCampId, galleryUploadToken).catch((error) => {
+    appRoot.innerHTML = `<div class="panel"><h1>Upload-Link ungültig</h1><p>${escapeHtml(error.message)}</p><a class="button" href="/">Zur Startseite</a></div>`;
+  });
+} else if (galleryCampId) {
+  renderPublicGallery(galleryCampId).catch((error) => {
+    appRoot.innerHTML = `<div class="panel"><h1>Galerie nicht verfügbar</h1><p>${escapeHtml(error.message)}</p><a class="button" href="/">Zur Startseite</a></div>`;
+  });
+} else {
+  loadSession().catch((error) => {
+    appRoot.innerHTML = `<div class="panel"><h1>Anwendung nicht erreichbar</h1><p>${escapeHtml(error.message)}</p></div>`;
+  });
+}
