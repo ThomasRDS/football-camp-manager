@@ -2,7 +2,7 @@
   "name": "fussball-camp-planer",
   "version": "1.0.0",
   "private": true,
-  "description": "Lokale Webanwendung zur Verwaltung von Fussball-Feriencamps",
+  "description": "TeamCamp – lokale Webanwendung zur Verwaltung von Fußball-Feriencamps",
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.json",

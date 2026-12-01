@@ -23,7 +23,7 @@ async function main(): Promise<void> {
   });
 
   const port = Number(process.env.PORT ?? 3000);
-  app.listen(port, () => console.log(`Fussball-Camp-Planer läuft auf http://localhost:${port}`));
+  app.listen(port, () => console.log(`TeamCamp läuft auf http://localhost:${port}`));
 }
 
 void main().catch((error: unknown) => {

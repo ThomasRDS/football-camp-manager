@@ -8,13 +8,13 @@ export interface RegistrationEmailTemplate {
 export const defaultRegistrationEmailTemplates: Record<RegistrationEmailType, RegistrationEmailTemplate> = {
   receipt: {
     subject: "Eingang deiner Camp-Anfrage: {{campTitle}}",
-    body: "Hallo {{guardianName}},\n\ndeine Anfrage für {{childName}} ist eingegangen.\n\n" +
+    body: "Hallo {{guardianName}},\n\ndeine Anfrage für {{childName}} bei TeamCamp ist eingegangen.\n\n" +
       "Camp: {{campTitle}}\nOrt: {{campLocation}}\nZeitraum: {{campStartsOn}} bis {{campEndsOn}}\n\n" +
       "Die Anfrage ist noch keine bestätigte Anmeldung. Das Camp-Team prüft sie und meldet sich nach der Entscheidung erneut."
   },
   approved: {
     subject: "Teilnahme bestätigt: {{campTitle}}",
-    body: "Hallo {{guardianName}},\n\ndie Anmeldung von {{childName}} für das Camp wurde bestätigt.\n\n" +
+    body: "Hallo {{guardianName}},\n\ndie Anmeldung von {{childName}} für das Camp bei TeamCamp wurde bestätigt.\n\n" +
       "Camp: {{campTitle}}\nOrt: {{campLocation}}\nZeitraum: {{campStartsOn}} bis {{campEndsOn}}\n" +
       "Teilnahmebeitrag: {{fee}}\n\nZahlungsmöglichkeiten:\n{{paymentDetails}}\n\n" +
       "Übermittelte Anmeldedaten:\n{{registrationDetails}}\n\n" +
@@ -22,7 +22,7 @@ export const defaultRegistrationEmailTemplates: Record<RegistrationEmailType, Re
   },
   rejected: {
     subject: "Rückmeldung zu deiner Camp-Anfrage: {{campTitle}}",
-    body: "Hallo {{guardianName}},\n\ndie Anfrage für {{childName}} wurde vom Camp-Team nicht freigegeben.\n\n" +
+    body: "Hallo {{guardianName}},\n\ndie Anfrage für {{childName}} bei TeamCamp wurde vom Camp-Team nicht freigegeben.\n\n" +
       "Camp: {{campTitle}}\nOrt: {{campLocation}}\nZeitraum: {{campStartsOn}} bis {{campEndsOn}}\n\n" +
       "Bitte wende dich bei Rückfragen direkt an den Camp-Veranstalter."
   }

@@ -395,12 +395,111 @@ function showNotice(message, error = false) {
   window.setTimeout(() => notice.classList.remove("show"), 3500);
 }
 
+function showAppDialog({ title, message, confirmLabel = "Bestätigen", cancelLabel = "Abbrechen",
+  danger = false, inputLabel = "", inputValue = "", readOnly = false, copyButton = false }) {
+  return new Promise((resolve) => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "app-dialog";
+    const form = document.createElement("form");
+    form.method = "dialog";
+    const heading = document.createElement("h2");
+    heading.textContent = title;
+    const description = document.createElement("p");
+    description.className = "app-dialog-message";
+    description.textContent = message;
+    form.append(heading, description);
+    let input = null;
+    if (inputLabel) {
+      const label = document.createElement("label");
+      label.className = "field";
+      label.textContent = inputLabel;
+      input = document.createElement("input");
+      input.type = "text";
+      input.value = inputValue;
+      input.readOnly = readOnly;
+      if (readOnly) input.classList.add("app-dialog-password");
+      label.append(input);
+      form.append(label);
+    }
+    const actions = document.createElement("div");
+    actions.className = "app-dialog-actions";
+    if (copyButton && input) {
+      const copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "button";
+      copy.textContent = "Kopieren";
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(input.value);
+          showNotice("In die Zwischenablage kopiert.");
+        } catch (error) {
+          showNotice(`Kopieren nicht möglich: ${error.message}`, true);
+        }
+      });
+      actions.append(copy);
+    }
+    if (cancelLabel) {
+      const cancel = document.createElement("button");
+      cancel.type = "submit";
+      cancel.value = "cancel";
+      cancel.className = "button";
+      cancel.textContent = cancelLabel;
+      actions.append(cancel);
+    }
+    const confirm = document.createElement("button");
+    confirm.type = "submit";
+    confirm.value = "confirm";
+    confirm.className = danger ? "button danger" : "button primary";
+    confirm.textContent = confirmLabel;
+    actions.append(confirm);
+    form.append(actions);
+    dialog.append(form);
+    document.body.append(dialog);
+    dialog.addEventListener("close", () => {
+      const accepted = dialog.returnValue === "confirm";
+      resolve(accepted ? (input ? input.value : true) : null);
+      dialog.remove();
+    }, { once: true });
+    dialog.showModal();
+    if (input && !readOnly) input.focus();
+    else confirm.focus();
+  });
+}
+
+async function confirmDialog(message, options = {}) {
+  return (await showAppDialog({ title: "Bitte bestätigen", message, ...options })) === true;
+}
+
+async function promptDialog(message, initialValue = "", options = {}) {
+  return showAppDialog({
+    title: options.title ?? "Angabe eingeben",
+    message,
+    inputLabel: options.inputLabel ?? "Eingabe",
+    inputValue: initialValue,
+    confirmLabel: options.confirmLabel ?? "Weiter",
+    ...options
+  });
+}
+
+async function showTemporaryPasswordDialog(password) {
+  return showAppDialog({
+    title: "Temporäres Passwort",
+    message: "Gib dieses Passwort jetzt sicher weiter. Es wird nach dem Schließen nicht erneut angezeigt.",
+    inputLabel: "Temporäres Passwort",
+    inputValue: password,
+    readOnly: true,
+    copyButton: true,
+    confirmLabel: "Schließen",
+    cancelLabel: null
+  });
+}
+
 function setNav() {
   const brand = document.querySelector(".brand");
   if (brand) brand.href = currentUser ? (activeCampId ? `#camp/${encodeURIComponent(activeCampId)}/overview` : "#dashboard") : "/";
   nav.innerHTML = currentUser
     ? `${activeCampId ? '<button type="button" id="nav-dashboard">Camp verlassen</button>' : '<button type="button" id="nav-dashboard">Dashboard</button><button type="button" id="nav-participants">Teilnehmer</button><button type="button" id="nav-registration-requests">Anfragen</button><button type="button" id="nav-standalone-tournaments">Turniere</button>'}${!activeCampId && currentUser.role === "admin" ? '<button type="button" id="nav-users">Benutzer</button><button type="button" id="nav-email">E-Mail & Newsletter</button>' : ""}<button type="button" id="nav-password">Passwort ändern</button><span class="nav-user">${escapeHtml(currentUser.username)}</span><button type="button" id="logout">Abmelden</button>`
-    : `<a href="#login" class="button">Login</a>`;
+    : `<a href="#login" class="button">Anmelden</a>`;
   document.querySelector("#nav-dashboard")?.addEventListener("click", () => navigateAppRoute("dashboard"));
   document.querySelector("#nav-participants")?.addEventListener("click", () => navigateAppRoute("participants"));
   document.querySelector("#nav-registration-requests")?.addEventListener("click", () => navigateAppRoute("requests"));
@@ -447,7 +546,7 @@ async function renderPublicHome() {
   const publicTournaments = publicTournamentResult.tournaments;
   const registrationCampIds = new Set(registrationInfo.camps.map((camp) => camp.id));
   appRoot.innerHTML = `
-    <section class="page-heading"><div><h1>Fußball-Feriencamps</h1><p class="muted">Planung und Organisation an einem Ort.</p></div></section>
+    <section class="page-heading"><div><h1>TeamCamp</h1><p class="muted">Camps · Turniere · Events</p></div></section>
     <section id="login-area" class="panel form-card" hidden></section>
     <section class="public-list"><h2>Öffentliche Camps</h2>
       ${result.camps.length ? `<div class="grid">${result.camps.map((camp) => `
@@ -490,10 +589,12 @@ async function renderPublicHome() {
             <div class="field"><label for="request-shirt-size">Trikotgröße</label><select id="request-shirt-size" name="shirtSize" required>
               <option value="">Bitte auswählen</option>${["140", "152", "164", "S", "M", "L"].map((size) => `<option value="${size}">${size}</option>`).join("")}
             </select></div>
-            <div class="field"><label for="request-position">Lieblingsposition</label><input id="request-position" name="position" maxlength="80" required></div>
+            <div class="field"><label for="request-position">Lieblingsposition</label><select id="request-position" name="position" required>
+              <option value="">Bitte auswählen</option>${["Torwart", "Abwehr", "Mittelfeld", "Sturm"].map((position) => `<option value="${position}">${position}</option>`).join("")}
+            </select></div>
             <div class="field"><label for="request-allergies">Allergien / Unverträglichkeiten</label><textarea id="request-allergies" name="allergies" maxlength="2000"></textarea></div>
             <div class="field"><label for="request-food-notes">Essenshinweise</label><textarea id="request-food-notes" name="foodNotes" maxlength="2000"></textarea></div>
-            <div class="field full"><label for="request-notes">Weitere Hinweise</label><textarea id="request-notes" name="notes" maxlength="5000" required></textarea></div>
+            <div class="field full"><label for="request-notes">Zusätzliche Hinweise (optional)</label><textarea id="request-notes" name="notes" maxlength="5000"></textarea></div>
             <label class="check-field field full"><input type="checkbox" name="emailConsent" required>
               Ich bin einverstanden, dass meine Angaben einschließlich Allergien und Notfallkontakt in den Bestätigungsmails an die angegebene E-Mail-Adresse übermittelt werden.</label>
           </div>
@@ -551,10 +652,32 @@ async function renderPublicHome() {
   });
   document.querySelector("#public-registration-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const registrationForm = event.currentTarget;
+    const form = new FormData(registrationForm);
     const body = Object.fromEntries(form.entries());
     body.emailConsent = form.has("emailConsent");
     body.emergencyPhone = form.has("emergencyPhone") ? form.get("emergencyPhone") : body.guardianPhone;
+    const campLabel = registrationForm.querySelector("#request-camp").selectedOptions[0]?.textContent.trim() ?? "";
+    const confirmationSummary = [
+      `Camp: ${campLabel}`,
+      `Kind: ${body.childFirstName} ${body.childLastName}`,
+      `Geburtsdatum: ${date(body.childBirthDate)}`,
+      `Sorgeberechtigte/r: ${body.guardianName}`,
+      `E-Mail: ${body.guardianEmail}`,
+      `Telefon: ${body.guardianPhone}`,
+      `Adresse: ${body.address}`,
+      `Notfalltelefon: ${body.emergencyPhone}`,
+      `Trikotgröße: ${body.shirtSize}`,
+      `Lieblingsposition: ${body.position}`,
+      `Allergien / Unverträglichkeiten: ${body.allergies || "Keine Angabe"}`,
+      `Essenshinweise: ${body.foodNotes || "Keine Angabe"}`,
+      `Zusätzliche Hinweise: ${body.notes || "Keine Angabe"}`,
+      `E-Mail-Einwilligung: ${body.emailConsent ? "Erteilt" : "Nicht erteilt"}`
+    ].join("\n");
+    if (!await confirmDialog(confirmationSummary, {
+      title: "Anmeldung prüfen",
+      confirmLabel: "Daten korrekt – Anfrage senden"
+    })) return;
     try {
       const result = await api("/api/public/registration-requests", {
         method: "POST", body: JSON.stringify(body)
@@ -627,8 +750,8 @@ async function renderRegistrationRequests(status = "pending") {
   document.querySelectorAll(".registration-request-decision").forEach((button) => button.addEventListener("click", async () => {
     const panel = button.closest(".registration-request");
     const decision = button.dataset.decision;
-    if (decision === "approve" && !window.confirm("Diese Anfrage freigeben und damit das Kind verbindlich zum Camp anmelden?")) return;
-    if (decision === "reject" && !window.confirm("Diese Camp-Anfrage wirklich ablehnen?")) return;
+    if (decision === "approve" && !await confirmDialog("Diese Anfrage freigeben und damit das Kind verbindlich zum Camp anmelden?")) return;
+    if (decision === "reject" && !await confirmDialog("Diese Camp-Anfrage wirklich ablehnen?")) return;
     const body = { decision };
     if (decision === "approve") {
       const selectedParticipantId = panel.querySelector(".registration-request-participant").value;
@@ -1254,7 +1377,7 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
     document.querySelectorAll(".open-standalone-tournament").forEach((button) => button.addEventListener("click", () =>
       navigateAppRoute(`tournaments/${encodeURIComponent(button.dataset.id)}`)));
     document.querySelectorAll(".delete-standalone-tournament").forEach((button) => button.addEventListener("click", async () => {
-      if (!window.confirm("Turnier einschließlich Spielern, Ergebnissen und Spielplan löschen?")) return;
+      if (!await confirmDialog("Turnier einschließlich Spielern, Ergebnissen und Spielplan löschen?")) return;
       try {
         await api(`/api/tournaments/${button.dataset.id}`, { method: "DELETE" });
         await renderStandaloneTournaments();
@@ -1456,14 +1579,14 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
     const message = tournament.system === "worldCup"
       ? "Gruppen- und Spielplan als Entwurf erzeugen? Teams und der optionale Kader bleiben bis zur Bestätigung änderbar."
       : "Spielplan jetzt erzeugen?";
-    if (!window.confirm(message)) return;
+    if (!await confirmDialog(message)) return;
     try {
       await api(`/api/tournaments/${tournamentId}/generate-matches`, { method: "POST", body: "{}" });
       await renderStandaloneTournaments(tournamentId);
     } catch (error) { showNotice(error.message, true); }
   });
   document.querySelector("#confirm-standalone-plan")?.addEventListener("click", async () => {
-    if (!window.confirm("Turnierplan bestätigen? Danach sind Gruppen und Kader gesperrt und Ergebnisse können eingetragen werden.")) return;
+    if (!await confirmDialog("Turnierplan bestätigen? Danach sind Gruppen und Kader gesperrt und Ergebnisse können eingetragen werden.")) return;
     try {
       await api(`/api/tournaments/${tournamentId}/confirm-plan`, { method: "POST", body: "{}" });
       await renderStandaloneTournaments(tournamentId);
@@ -1484,7 +1607,7 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
       showNotice("Ein Spiel um Platz 3 benötigt mindestens vier qualifizierte Teams.", true);
       return;
     }
-    if (!window.confirm(`Die Gruppenphase wird eingefroren und ${qualifyingTeamIds.length} Teams wechseln in die K.-o.-Phase. Fortfahren?`)) return;
+    if (!await confirmDialog(`Die Gruppenphase wird eingefroren und ${qualifyingTeamIds.length} Teams wechseln in die K.-o.-Phase. Fortfahren?`)) return;
     const button = form.querySelector('button[type="submit"]');
     button.disabled = true;
     try {
@@ -1510,7 +1633,7 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
       try {
         await api(`/api/tournaments/${tournamentId}/matches/${button.dataset.id}`, { method: "PUT", body: JSON.stringify(body) });
       } catch (error) {
-        if (!error.message.includes("Spätere Runden") || !window.confirm(`${error.message} Fortfahren?`)) throw error;
+        if (!error.message.includes("Spätere Runden") || !await confirmDialog(`${error.message} Fortfahren?`)) throw error;
         body.resetDependent = true;
         await api(`/api/tournaments/${tournamentId}/matches/${button.dataset.id}`, { method: "PUT", body: JSON.stringify(body) });
       }
@@ -1801,7 +1924,7 @@ async function renderParticipantDetail(id) {
     renderBadgeEditor(id, registrations, badgeResults.find((badge) => badge.id === button.dataset.id));
   }));
   document.querySelectorAll(".delete-badge").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.confirm("Dieses Prüfungsergebnis wirklich löschen?")) return;
+    if (!await confirmDialog("Dieses Prüfungsergebnis wirklich löschen?")) return;
     try {
       await api(`/api/participants/${id}/badges/${button.dataset.id}`, { method: "DELETE" });
       showNotice("Prüfungsergebnis gelöscht.");
@@ -1827,7 +1950,7 @@ async function renderParticipantDetail(id) {
     } catch (error) { showNotice(error.message, true); }
   });
   document.querySelectorAll(".delete-document").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.confirm("Dieses Teilnehmerdokument und die lokale Datei wirklich löschen?")) return;
+    if (!await confirmDialog("Dieses Teilnehmerdokument und die lokale Datei wirklich löschen?")) return;
     try {
       await api(`/api/participants/${id}/documents/${button.dataset.id}`, { method: "DELETE" });
       showNotice("Teilnehmerdokument gelöscht.");
@@ -1846,7 +1969,10 @@ function renderRegistrationEditor(registration, onSaved) {
     <h2>Anmeldung für ${escapeHtml(registration.campTitle)} bearbeiten</h2>
     <form id="registration-details-form"><div class="form-grid">
       <div class="field"><label for="registration-skill">Fester Skill (1–10)</label><input id="registration-skill" name="skill" type="number" min="1" max="10" step="1" required value="${registration.skill}"></div>
-      <div class="field"><label for="registration-position">Lieblingsposition</label><input id="registration-position" name="position" maxlength="80" value="${escapeHtml(registration.position)}" placeholder="z. B. Torwart, Abwehr, Mittelfeld"></div>
+      <div class="field"><label for="registration-position">Lieblingsposition</label><select id="registration-position" name="position" required>
+        <option value="">Bitte auswählen</option>${["Torwart", "Abwehr", "Mittelfeld", "Sturm"].map((position) =>
+          `<option value="${position}" ${registration.position === position || (registration.position === "Tor" && position === "Torwart") ? "selected" : ""}>${position}</option>`).join("")}
+      </select></div>
       <div class="field"><label for="registration-shirt-size">Shirtgröße</label><input id="registration-shirt-size" name="shirtSize" maxlength="20" value="${escapeHtml(registration.shirtSize)}"></div>
       <div class="field"><label for="registration-payment-status">Zahlungsstatus</label><select id="registration-payment-status" name="paymentStatus"><option value="open" ${paid ? "" : "selected"}>Offen</option><option value="paid" ${paid ? "selected" : ""}>Bezahlt</option></select></div>
       <div class="field"><label for="registration-paid-on">Bezahlt am</label><input id="registration-paid-on" name="paidOn" type="date" value="${escapeHtml(registration.paidAt?.slice(0, 10) ?? "")}" ${paid ? "required" : "disabled"}></div>
@@ -2037,7 +2163,7 @@ async function renderCampRegistrations(campId) {
         } catch (error) { showNotice(error.message, true); }
       }));
       document.querySelectorAll(".cancel-registration").forEach((button) => button.addEventListener("click", async () => {
-        if (!window.confirm("Person wirklich aus diesem Camp abmelden? Das Teilnehmerprofil bleibt erhalten.")) return;
+        if (!await confirmDialog("Person wirklich aus diesem Camp abmelden? Das Teilnehmerprofil bleibt erhalten.")) return;
         try {
           await api(`/api/registrations/${button.dataset.id}/cancel`, { method: "POST", body: "{}" });
           showNotice("Person wurde abgemeldet.");
@@ -2045,7 +2171,7 @@ async function renderCampRegistrations(campId) {
         } catch (error) { showNotice(error.message, true); }
       }));
       document.querySelectorAll(".delete-cancelled-registration").forEach((button) => button.addEventListener("click", async () => {
-        if (!window.confirm("Diese abgemeldete Camp-Anmeldung wirklich entfernen? Das Teilnehmerprofil bleibt bestehen. Bezahlte Gebühren und verknüpfte Anwesenheits-, Gruppen- oder Turnierhistorie werden geschützt.")) return;
+        if (!await confirmDialog("Diese abgemeldete Camp-Anmeldung wirklich entfernen? Das Teilnehmerprofil bleibt bestehen. Bezahlte Gebühren und verknüpfte Anwesenheits-, Gruppen- oder Turnierhistorie werden geschützt.")) return;
         try {
           await api(`/api/registrations/${button.dataset.id}`, { method: "DELETE" });
           showNotice("Camp-Anmeldung entfernt. Das Teilnehmerprofil bleibt erhalten.");
@@ -2137,7 +2263,10 @@ async function renderCampAttendance(campId, selectedDate = null) {
     const promptText = action === "absence"
       ? "Grund der Abwesenheit (z. B. Krankheit oder Arzttermin):"
       : action === "checkOut" ? "Optionaler Hinweis zur Abmeldung:" : "";
-    const reason = promptText ? window.prompt(promptText) : "";
+    const reason = promptText ? await promptDialog(promptText, "", {
+      inputLabel: "Hinweis oder Grund",
+      confirmLabel: "Speichern"
+    }) : "";
     if (reason === null) return;
     try {
       await api(`/api/camps/${campId}/attendance/${encodeURIComponent(day)}/${button.dataset.registrationId}`, {
@@ -2236,7 +2365,7 @@ async function renderCampFinances(campId, editingId = null) {
     renderCampFinances(campId, button.dataset.id);
   }));
   document.querySelectorAll(".delete-finance-entry").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.confirm("Diese manuelle Buchung wirklich löschen?")) return;
+    if (!await confirmDialog("Diese manuelle Buchung wirklich löschen?")) return;
     try {
       await api(`/api/camps/${campId}/finances/${button.dataset.id}`, { method: "DELETE" });
       showNotice("Buchung gelöscht.");
@@ -2352,7 +2481,7 @@ async function renderCampBadges(campId) {
     if (eventRecord && result) renderCampBadgeResultEditor(campId, eventRecord, result);
   }));
   document.querySelectorAll(".delete-camp-badge-result").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.confirm("Dieses Prüfungsergebnis wirklich löschen?")) return;
+    if (!await confirmDialog("Dieses Prüfungsergebnis wirklich löschen?")) return;
     try {
       await api(`/api/camps/${campId}/badge-events/${button.dataset.eventId}/results/${button.dataset.resultId}`, { method: "DELETE" });
       showNotice("Prüfungsergebnis gelöscht.");
@@ -2488,7 +2617,7 @@ async function renderTrainingResources(campId, editingId = null) {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }));
   document.querySelectorAll(".delete-training-resource").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.confirm("Diese Trainingsunterlage und die lokal gespeicherte PDF-Datei löschen?")) return;
+    if (!await confirmDialog("Diese Trainingsunterlage und die lokal gespeicherte PDF-Datei löschen?")) return;
     try {
       await api(`/api/camps/${campId}/training-resources/${button.dataset.id}`, { method: "DELETE" });
       showNotice("Trainingsunterlage gelöscht.");
@@ -2554,7 +2683,7 @@ async function renderCampGallery(campId) {
     } catch (error) { showNotice("Der Link konnte nicht in die Zwischenablage kopiert werden.", true); }
   });
   document.querySelector("#rotate-gallery-upload-token").addEventListener("click", async () => {
-    if (!window.confirm("Den bisherigen Upload-Link sofort ungültig machen und einen neuen QR-Code erstellen?")) return;
+    if (!await confirmDialog("Den bisherigen Upload-Link sofort ungültig machen und einen neuen QR-Code erstellen?")) return;
     try {
       await api(`/api/camps/${campId}/gallery/upload-link/rotate`, { method: "POST", body: "{}" });
       showNotice("Upload-Link erneuert. Der bisherige QR-Code ist ungültig.");
@@ -2595,7 +2724,7 @@ async function renderCampGallery(campId) {
     } catch (error) { showNotice(error.message, true); }
   }));
   document.querySelectorAll(".delete-gallery-image").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.confirm("Dieses Bild und die lokal gespeicherte Datei wirklich löschen?")) return;
+    if (!await confirmDialog("Dieses Bild und die lokal gespeicherte Datei wirklich löschen?")) return;
     try {
       await api(`/api/camps/${campId}/gallery/${button.dataset.id}`, { method: "DELETE" });
       showNotice("Galeriebild gelöscht.");
@@ -2612,7 +2741,7 @@ async function renderCampGallery(campId) {
 }
 
 async function deleteParticipant(id) {
-  if (!window.confirm("Teilnehmerprofil wirklich löschen? Profile mit Camp-Anmeldungen können nicht gelöscht werden.")) return;
+  if (!await confirmDialog("Teilnehmerprofil wirklich löschen? Profile mit Camp-Anmeldungen können nicht gelöscht werden.")) return;
   try {
     await api(`/api/participants/${id}`, { method: "DELETE" });
     showNotice("Teilnehmerprofil gelöscht.");
@@ -2777,7 +2906,7 @@ async function renderCampSchedule(campId, from, editing = null, view = "days") {
     if (activity) renderScheduleActivityForm(camp, from, activity.date, activity, result.coaches, view);
   }));
   document.querySelectorAll(".delete-activity").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.confirm("Aktivität wirklich löschen?")) return;
+    if (!await confirmDialog("Aktivität wirklich löschen?")) return;
     try {
       await api(`/api/camps/${campId}/activities/${button.dataset.id}`, { method: "DELETE" });
       showNotice("Aktivität gelöscht.");
@@ -2941,7 +3070,7 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null) {
   document.querySelector("#cancel-group-edit")?.addEventListener("click", () => renderCampGroups(campId));
   document.querySelectorAll(".load-group").forEach((button) => button.addEventListener("click", () => renderCampGroups(campId, button.dataset.id)));
   document.querySelectorAll(".delete-group").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.confirm("Diese Gruppierung und alle zugehörigen Teams wirklich löschen?")) return;
+    if (!await confirmDialog("Diese Gruppierung und alle zugehörigen Teams wirklich löschen?")) return;
     try {
       await api(`/api/camps/${campId}/groups/${button.dataset.id}`, { method: "DELETE" });
       showNotice("Gruppierung gelöscht.");
@@ -3096,7 +3225,7 @@ async function renderCampTournaments(campId, tournamentId = null) {
         showNotice("Ein Spiel um Platz 3 benötigt mindestens vier qualifizierte Teams.", true);
         return;
       }
-      const confirmed = window.confirm(
+      const confirmed = await confirmDialog(
         `Die Gruppenphase wird jetzt eingefroren. ${selectedTeamIds.length} ausgewählte Teams wechseln in die K.-o.-Phase. ` +
         "Aufstellungen und Gruppenergebnisse können danach nicht mehr geändert werden. " +
         "Die Zeitplanung (Startzeit, Spielfelder, Spielzeit und Puffer) gilt für den weiteren Ablauf. Fortfahren?"
@@ -3128,7 +3257,7 @@ async function renderCampTournaments(campId, tournamentId = null) {
     });
     document.querySelector("#import-groups-form")?.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (tournament.teams.length && !window.confirm("Der Import ersetzt alle derzeitigen Turnierteams und ihre Aufstellungen. Fortfahren?")) return;
+      if (tournament.teams.length && !await confirmDialog("Der Import ersetzt alle derzeitigen Turnierteams und ihre Aufstellungen. Fortfahren?")) return;
       try {
         const imported = await api(`/api/camps/${campId}/tournaments/${tournamentId}/import-groups`, {
           method: "POST", body: JSON.stringify({ sessionId: document.querySelector("#import-session").value })
@@ -3157,7 +3286,7 @@ async function renderCampTournaments(campId, tournamentId = null) {
       } catch (error) { showNotice(error.message, true); }
     }));
     document.querySelectorAll(".delete-tournament-team").forEach((button) => button.addEventListener("click", async () => {
-      if (!window.confirm("Team und alle Spieler/innen-Zuweisungen löschen?")) return;
+      if (!await confirmDialog("Team und alle Spieler/innen-Zuweisungen löschen?")) return;
       try {
         await api(`/api/camps/${campId}/tournaments/${tournamentId}/teams/${button.dataset.id}`, { method: "DELETE" });
         await renderCampTournaments(campId, tournamentId);
@@ -3179,7 +3308,7 @@ async function renderCampTournaments(campId, tournamentId = null) {
       } catch (error) { showNotice(error.message, true); }
     }));
     document.querySelector("#generate-tournament-matches").addEventListener("click", async () => {
-      if (!window.confirm("Den Spielplan jetzt erzeugen? Teams und Aufstellungen können danach nicht mehr geändert werden.")) return;
+      if (!await confirmDialog("Den Spielplan jetzt erzeugen? Teams und Aufstellungen können danach nicht mehr geändert werden.")) return;
       try {
         const generated = await api(`/api/camps/${campId}/tournaments/${tournamentId}/generate-matches`, {
           method: "POST", body: "{}"
@@ -3226,7 +3355,7 @@ async function renderCampTournaments(campId, tournamentId = null) {
             return match.bracket === "final" && match.round > currentMatch.round;
           })
       );
-      if (resetDependent && !window.confirm("Der geänderte Sieger macht spätere Ergebnisse ungültig. Alle Ergebnisse der späteren Runden werden zurückgesetzt. Fortfahren?")) return;
+      if (resetDependent && !await confirmDialog("Der geänderte Sieger macht spätere Ergebnisse ungültig. Alle Ergebnisse der späteren Runden werden zurückgesetzt. Fortfahren?")) return;
       button.disabled = true;
       button.textContent = "Speichert…";
       try {
@@ -3305,7 +3434,7 @@ async function renderCampTournaments(campId, tournamentId = null) {
   document.querySelectorAll(".open-tournament").forEach((button) => button.addEventListener("click", () =>
     navigateCampModule(campId, "tournaments", button.dataset.id)));
   document.querySelectorAll(".delete-tournament").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.confirm("Turnier einschließlich Teams, Spielen und Ergebnissen löschen?")) return;
+    if (!await confirmDialog("Turnier einschließlich Teams, Spielen und Ergebnissen löschen?")) return;
     try {
       await api(`/api/camps/${campId}/tournaments/${button.dataset.id}`, { method: "DELETE" });
       showNotice("Turnier gelöscht.");
@@ -3584,7 +3713,7 @@ async function renderEmailManagement() {
     event.preventDefault();
     const addresses = importForm.querySelector("#newsletter-import-addresses");
     const button = importForm.querySelector("button[type=submit]");
-    if (!window.confirm("Für alle neuen oder abgemeldeten Adressen werden Bestätigungsmails angefordert. Fortfahren?")) return;
+    if (!await confirmDialog("Für alle neuen oder abgemeldeten Adressen werden Bestätigungsmails angefordert. Fortfahren?")) return;
     button.disabled = true;
     try {
       const result = await api("/api/admin/newsletter/import", {
@@ -3633,7 +3762,7 @@ async function renderEmailManagement() {
     event.preventDefault();
     const audience = audienceSelect.value;
     const campaignLabel = audience === "newsletter" ? "Newsletter" : "Camp-Mitteilung";
-    if (!window.confirm(`${campaignLabel} an ${currentRecipientCount} Empfänger senden?`)) return;
+    if (!await confirmDialog(`${campaignLabel} an ${currentRecipientCount} Empfänger senden?`)) return;
     try {
       const result = await api("/api/admin/newsletter/send", {
         method: "POST",
@@ -3753,15 +3882,15 @@ async function renderUsers() {
     }
   }));
   document.querySelectorAll(".reset-user-password").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.confirm("Ein neues temporäres Passwort erzeugen? Bestehende Sitzungen dieses Kontos werden beendet.")) return;
+    if (!await confirmDialog("Ein neues temporäres Passwort erzeugen? Bestehende Sitzungen dieses Kontos werden beendet.")) return;
     try {
       const result = await api(`/api/admin/users/${button.dataset.id}/reset-password`, { method: "POST", body: "{}" });
-      window.prompt("Dieses temporäre Passwort jetzt sicher übergeben. Es wird nicht erneut angezeigt:", result.temporaryPassword);
+      await showTemporaryPasswordDialog(result.temporaryPassword);
       showNotice("Passwort zurückgesetzt; bestehende Sitzungen wurden beendet.");
     } catch (error) { showNotice(error.message, true); }
   }));
   document.querySelectorAll(".delete-user").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.confirm("Benutzerkonto endgültig löschen?")) return;
+    if (!await confirmDialog("Benutzerkonto endgültig löschen?")) return;
     try {
       await api(`/api/admin/users/${button.dataset.id}`, { method: "DELETE" });
       showNotice("Benutzerkonto gelöscht.");
@@ -3890,7 +4019,7 @@ async function uploadLogo(campId) {
 }
 
 async function deleteCamp(campId) {
-  if (!window.confirm("Camp wirklich löschen? Verknüpfte Anmeldungen verhindern das Löschen.")) return;
+  if (!await confirmDialog("Camp wirklich löschen? Verknüpfte Anmeldungen verhindern das Löschen.")) return;
   try {
     await api(`/api/camps/${campId}`, { method: "DELETE" });
     if (activeCampId === campId) {

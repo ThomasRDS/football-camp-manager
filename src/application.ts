@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
@@ -95,6 +96,7 @@ interface AppOptions {
 
 const timePattern = /^([01]\d|2[0-3]):(00|15|30|45)$/;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+const registrationPositions = ["Torwart", "Abwehr", "Mittelfeld", "Sturm"] as const;
 const badgeThresholdsByAge = {
   child: [230, 180, 130],
   youth: [240, 190, 140],
@@ -293,10 +295,10 @@ const publicRegistrationRequestInput = z.object({
   address: z.string().trim().min(1).max(250),
   emergencyPhone: z.string().trim().max(40).default(""),
   shirtSize: z.enum(["140", "152", "164", "S", "M", "L"]),
-  position: z.string().trim().min(1).max(80),
+  position: z.enum(registrationPositions),
   allergies: z.string().trim().max(2000).default(""),
   foodNotes: z.string().trim().max(2000).default(""),
-  notes: z.string().trim().min(1).max(5000),
+  notes: z.string().trim().max(5000).default(""),
   emailConsent: z.literal(true)
 });
 const newsletterSubscriptionInput = z.object({
@@ -346,7 +348,7 @@ const registrationRequestDecisionInput = z.union([
 const registrationDetailsInput = z.object({
   skill: z.number().int().min(1).max(10),
   shirtSize: z.string().max(20),
-  position: z.string().max(80),
+  position: z.enum(registrationPositions),
   allergies: z.string().max(2000),
   notes: z.string().max(5000),
   paymentStatus: z.enum(["open", "paid"]),
@@ -437,7 +439,9 @@ const participantDocumentInput = z.object({
 export function createApplication(options: AppOptions): express.Express {
   const app = express();
   const { db, fileStore } = options;
-  const registrationMailer = options.registrationMailer;
+  const registrationMailer = options.registrationMailer
+    ? withTeamCampBranding(options.registrationMailer)
+    : undefined;
   const storage = createSqliteSessionStore(db);
 
   if (options.trustProxy) app.set("trust proxy", options.trustProxy);
@@ -750,8 +754,8 @@ export function createApplication(options: AppOptions): express.Express {
       await registrationMailer.verify();
       await registrationMailer.send({
         to: input.data.email,
-        subject: "SMTP-Test: Fußball-Camp-Planer",
-        text: "Diese Testnachricht bestätigt, dass der SMTP-Mailversand des Fußball-Camp-Planers funktioniert."
+        subject: "SMTP-Test: TeamCamp",
+        text: "Diese Testnachricht bestätigt, dass der SMTP-Mailversand von TeamCamp funktioniert."
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message.slice(0, 300) : "Unbekannter SMTP-Fehler.";
@@ -857,9 +861,9 @@ export function createApplication(options: AppOptions): express.Express {
         await registrationMailer.send({
           to: email,
           subject: "Newsletter-Anmeldung bestätigen",
-          text: `Du wurdest zum Newsletter eingeladen. Bitte bestätige dein Abo über diesen Link:\n${confirmationUrl}\n\n` +
+          text: `Du wurdest zum TeamCamp-Newsletter eingeladen. Bitte bestätige dein Abo über diesen Link:\n${confirmationUrl}\n\n` +
             "Das Abo wird erst nach deiner Bestätigung aktiviert. Falls du keine Newsletter erhalten möchtest, ignoriere diese E-Mail.",
-          html: `<!doctype html><html lang="de"><body><p>Du wurdest zum Newsletter eingeladen.</p>` +
+          html: `<!doctype html><html lang="de"><body><p>Du wurdest zum TeamCamp-Newsletter eingeladen.</p>` +
             `<p>Das Abo wird erst nach deiner Bestätigung aktiviert.</p>` +
             `<p><a href="${escapeEmailHtml(confirmationUrl)}">Newsletter-Anmeldung bestätigen</a></p>` +
             "<p>Falls du keine Newsletter erhalten möchtest, ignoriere diese E-Mail.</p></body></html>"
@@ -1173,9 +1177,9 @@ export function createApplication(options: AppOptions): express.Express {
         await registrationMailer.send({
           to: email,
           subject: "Newsletter-Anmeldung bestätigen",
-          text: `Bitte bestätige deine Anmeldung zum Fußball-Camp-Planer-Newsletter über diesen Link:\n${confirmationUrl}\n\n` +
+          text: `Bitte bestätige deine Anmeldung zum TeamCamp-Newsletter über diesen Link:\n${confirmationUrl}\n\n` +
             "Falls du den Newsletter nicht angefordert hast, kannst du diese Nachricht ignorieren.",
-          html: `<!doctype html><html lang="de"><body><p>Bitte bestätige deine Anmeldung zum Fußball-Camp-Planer-Newsletter.</p>` +
+          html: `<!doctype html><html lang="de"><body><p>Bitte bestätige deine Anmeldung zum TeamCamp-Newsletter.</p>` +
             `<p><a href="${escapeEmailHtml(confirmationUrl)}">Newsletter-Anmeldung bestätigen</a></p>` +
             "<p>Falls du den Newsletter nicht angefordert hast, kannst du diese Nachricht ignorieren.</p></body></html>"
         });
@@ -5275,11 +5279,35 @@ function registrationTemplateMessage(template: RegistrationEmailTemplate, hasLog
   return {
     subject: template.subject,
     text: template.body,
-    html: `<!doctype html><html lang="de"><body style="margin:0;padding:24px;background:#f3f7f4;font-family:Arial,sans-serif;color:#16251d">` +
-      `<table role="presentation" style="width:100%;max-width:640px;margin:auto;background:#fff;border:1px solid #d8e4dc;border-radius:12px;border-collapse:separate">` +
-      `<tr><td style="padding:28px">${logo}<h1 style="margin:0 0 16px;color:#0b5430;font-size:24px">${escapeEmailHtml(template.subject)}</h1>` +
-      `${paragraphs}<p style="margin-top:24px">Viele Grüße<br><strong>Dein Camp-Team</strong></p>` +
-      `<p style="font-size:11px;color:#66736b">Fußball-Camp-Planer</p></td></tr></table></body></html>`
+    html: `<!doctype html><html lang="de"><body style="margin:0;padding:24px;background:#E6F4EA;font-family:Arial,sans-serif;color:#12301F">` +
+      `<table role="presentation" style="width:100%;max-width:640px;margin:auto;background:#fff;border:1px solid #d4e4d8;border-radius:12px;border-collapse:separate">` +
+      `<tr><td style="padding:28px">${logo}<h1 style="margin:0 0 16px;color:#1F8A4C;font-size:24px">${escapeEmailHtml(template.subject)}</h1>` +
+      `${paragraphs}<p style="margin-top:24px">Viele Grüße<br><strong>Dein TeamCamp-Team</strong></p>` +
+      `<p style="font-size:11px;color:#66736b">TeamCamp</p></td></tr></table></body></html>`
+  };
+}
+
+function withTeamCampBranding(mailer: RegistrationMailer): RegistrationMailer {
+  const logoContent = readFileSync(path.resolve(__dirname, "../public/TeamCamp_logo.png"));
+  const logo = `<div style="text-align:center;margin:0 auto 20px"><img src="cid:teamcamp-logo" alt="TeamCamp" ` +
+    `width="220" style="display:block;width:220px;max-width:100%;height:auto;margin:0 auto"></div>`;
+  return {
+    verify: () => mailer.verify(),
+    async send(message) {
+      const sourceHtml = message.html ??
+        `<!doctype html><html lang="de"><body><pre style="font:inherit;white-space:pre-wrap">${escapeEmailHtml(message.text)}</pre></body></html>`;
+      const html = /<body\b[^>]*>/i.test(sourceHtml)
+        ? sourceHtml.replace(/(<body\b[^>]*>)/i, `$1${logo}`)
+        : `<!doctype html><html lang="de"><body>${logo}${sourceHtml}</body></html>`;
+      await mailer.send({
+        ...message,
+        html,
+        attachments: [
+          ...(message.attachments ?? []),
+          { filename: "TeamCamp_logo.png", content: logoContent, contentType: "image/png", cid: "teamcamp-logo" }
+        ]
+      });
+    }
   };
 }
 
@@ -5375,13 +5403,13 @@ function newsletterHtml(body: string, unsubscribeUrl: string, images: Map<string
     return cid ? `cid:${cid}` : undefined;
   });
   const footer = includeNewsletterFooter
-    ? `<hr style="border:0;border-top:1px solid #d8e4dc;margin:24px 0">` +
+    ? `<hr style="border:0;border-top:1px solid #d4e4d8;margin:24px 0">` +
       `<p style="font-size:12px;color:#66736b">Du erhältst diese Nachricht, weil du den Newsletter abonniert hast. ` +
       `<a href="${escapeEmailHtml(unsubscribeUrl)}">Newsletter abbestellen</a>.</p>`
     : `<p style="font-size:12px;color:#66736b">Diese Nachricht enthält organisatorische Informationen zu einem Fußball-Camp.</p>`;
-  return `<!doctype html><html lang="de"><body style="margin:0;padding:24px;background:#f3f7f4;font-family:Arial,sans-serif;color:#16251d">` +
-    `<table role="presentation" style="width:100%;max-width:640px;margin:auto;background:#fff;border:1px solid #d8e4dc;border-radius:12px;border-collapse:separate">` +
-    `<tr><td style="padding:28px">${paragraphs}<p style="margin-top:24px">Viele Grüße<br><strong>Dein Camp-Team</strong></p>` +
+  return `<!doctype html><html lang="de"><body style="margin:0;padding:24px;background:#E6F4EA;font-family:Arial,sans-serif;color:#12301F">` +
+    `<table role="presentation" style="width:100%;max-width:640px;margin:auto;background:#fff;border:1px solid #d4e4d8;border-radius:12px;border-collapse:separate">` +
+    `<tr><td style="padding:28px">${paragraphs}<p style="margin-top:24px">Viele Grüße<br><strong>Dein TeamCamp-Team</strong></p>` +
     `${footer}</td></tr></table></body></html>`;
 }
 
@@ -5393,8 +5421,8 @@ function newsletterActionPage(message: string, action: string, hiddenFields: str
   const form = action ? `<form method="post" action="${escapeEmailHtml(action)}">${hiddenFields}` +
     `<button type="submit">Bestätigen</button></form>` : "";
   return `<!doctype html><html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<title>Fußball-Camp-Planer</title></head><body style="font-family:Arial,sans-serif;max-width:640px;margin:3rem auto;padding:1rem;color:#16251d">` +
-    `<h1>Fußball-Camp-Planer</h1><p>${escapeEmailHtml(message)}</p>${form}</body></html>`;
+    `<title>TeamCamp</title></head><body style="font-family:Arial,sans-serif;max-width:640px;margin:3rem auto;padding:1rem;color:#12301F">` +
+    `<h1>TeamCamp</h1><p>${escapeEmailHtml(message)}</p>${form}</body></html>`;
 }
 
 function enqueueRegistrationEmail(

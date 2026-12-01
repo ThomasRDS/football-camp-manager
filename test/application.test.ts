@@ -70,6 +70,16 @@ test("protected reads and writes are rejected until authenticated", async () => 
   await agent.post("/api/camps").set("X-CSRF-Token", csrf.body.token).send({}).expect(401);
 });
 
+test("serves TeamCamp public branding and legal pages", async () => {
+  await request(app).get("/").expect(200).expect(/TeamCamp – Camps/);
+  await request(app).get("/TeamCamp_logo.png").expect(200).expect("Content-Type", /image\/png/);
+  await request(app).get("/TeamCamp_logo_einzeln.png").expect(200).expect("Content-Type", /image\/png/);
+  await request(app).get("/TeamCamp.ico").expect(200);
+  await request(app).get("/impressum.html").expect(200).expect(/t\.wittenborg@gmx\.de/);
+  await request(app).get("/datenschutz.html").expect(200).expect(/Datenschutzhinweise/);
+  await request(app).get("/src/application.ts").expect(404);
+});
+
 test("login protects session and camp CRUD persists fees in integer cents", async () => {
   await signIn();
   const camp = {
@@ -225,10 +235,9 @@ test("public camp registration is reviewed, links matching profiles, and preserv
     address: "Musterweg 1",
     emergencyPhone: "0123 987654",
     shirtSize: "140",
-    position: "Tor",
+    position: "Torwart",
     allergies: "Erdnüsse",
     foodNotes: "Vegetarisch",
-    notes: "Bitte früher abholen",
     emailConsent: true
   };
   const publicAgent = request.agent(app);
@@ -236,12 +245,16 @@ test("public camp registration is reviewed, links matching profiles, and preserv
     .send({ ...submission, shirtSize: "XXL" }).expect(400);
   await publicAgent.post("/api/public/registration-requests")
     .send({ ...submission, guardianPhone: "", address: "" }).expect(400);
+  await publicAgent.post("/api/public/registration-requests")
+    .send({ ...submission, position: "Libero" }).expect(400);
   const received = await publicAgent.post("/api/public/registration-requests").send(submission).expect(201);
   assert.equal(received.body.confirmationSent, true);
   assert.equal(sentRegistrationEmails[0].subject, "Anfrage für Camp 2027");
   assert.match(sentRegistrationEmails[0].text, /beginnt am 12\.07\.2027/);
   assert.match(sentRegistrationEmails[0].html ?? "", /cid:camp-logo/);
   assert.equal(sentRegistrationEmails[0].attachments?.[0].contentType, "image/png");
+  assert.match(sentRegistrationEmails[0].html ?? "", /cid:teamcamp-logo/);
+  assert.equal(sentRegistrationEmails[0].attachments?.[sentRegistrationEmails[0].attachments.length - 1].cid, "teamcamp-logo");
   assert.doesNotMatch(sentRegistrationEmails[0].text, /Erdnüsse|Notfalltelefon/);
   assert.equal((await agent.get("/api/dashboard").expect(200)).body.pendingRegistrationRequestCount, 1);
   await publicAgent.post("/api/public/registration-requests").send(submission).expect(409);
@@ -272,9 +285,9 @@ test("public camp registration is reviewed, links matching profiles, and preserv
     camp_id: campId,
     fee_cents: 7000,
     shirt_size: "140",
-    position: "Tor",
+    position: "Torwart",
     allergies: "Erdnüsse",
-    notes: "Bitte früher abholen"
+    notes: ""
   });
   assert.equal((db.prepare("SELECT email FROM participants WHERE id = ?").get(participantId) as { email: string }).email,
     "old-contact@example.test");
