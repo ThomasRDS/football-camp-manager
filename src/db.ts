@@ -59,6 +59,8 @@ export function initializeDatabase(db: Database.Database): void {
       emergency_phone TEXT NOT NULL DEFAULT '',
       is_member INTEGER NOT NULL DEFAULT 0 CHECK (is_member IN (0, 1)),
       is_coach INTEGER NOT NULL DEFAULT 0 CHECK (is_coach IN (0, 1)),
+      preferred_foot TEXT NOT NULL DEFAULT '' CHECK (preferred_foot IN ('', 'links', 'rechts', 'beidseitig')),
+      favorite_club TEXT NOT NULL DEFAULT '',
       allergies TEXT NOT NULL DEFAULT '',
       food_notes TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
@@ -470,6 +472,16 @@ function migrateTournamentOwnership(db: Database.Database): void {
 }
 
 function migrateRegistrationPortal(db: Database.Database): void {
+  const participantColumns = db.pragma("table_info(participants)") as { name: string }[];
+  const participantProfileColumns: [string, string][] = [
+    ["preferred_foot", "TEXT NOT NULL DEFAULT '' CHECK (preferred_foot IN ('', 'links', 'rechts', 'beidseitig'))"],
+    ["favorite_club", "TEXT NOT NULL DEFAULT ''"]
+  ];
+  for (const [column, definition] of participantProfileColumns) {
+    if (!participantColumns.some((existing) => existing.name === column)) {
+      db.exec(`ALTER TABLE participants ADD COLUMN ${column} ${definition}`);
+    }
+  }
   const campColumns = db.pragma("table_info(camps)") as { name: string }[];
   if (!campColumns.some((column) => column.name === "registration_open")) {
     db.exec("ALTER TABLE camps ADD COLUMN registration_open INTEGER NOT NULL DEFAULT 0 CHECK (registration_open IN (0, 1))");
@@ -504,6 +516,9 @@ function migrateRegistrationPortal(db: Database.Database): void {
       emergency_phone TEXT NOT NULL DEFAULT '',
       shirt_size TEXT NOT NULL DEFAULT '',
       position TEXT NOT NULL DEFAULT '',
+      preferred_foot TEXT NOT NULL DEFAULT '' CHECK (preferred_foot IN ('', 'links', 'rechts', 'beidseitig')),
+      favorite_club TEXT NOT NULL DEFAULT '',
+      is_member INTEGER NOT NULL DEFAULT 0 CHECK (is_member IN (0, 1)),
       allergies TEXT NOT NULL DEFAULT '',
       food_notes TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
@@ -576,6 +591,17 @@ function migrateRegistrationPortal(db: Database.Database): void {
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
   `);
+  const requestColumns = db.pragma("table_info(registration_requests)") as { name: string }[];
+  const requestProfileColumns: [string, string][] = [
+    ["preferred_foot", "TEXT NOT NULL DEFAULT '' CHECK (preferred_foot IN ('', 'links', 'rechts', 'beidseitig'))"],
+    ["favorite_club", "TEXT NOT NULL DEFAULT ''"],
+    ["is_member", "INTEGER NOT NULL DEFAULT 0 CHECK (is_member IN (0, 1))"]
+  ];
+  for (const [column, definition] of requestProfileColumns) {
+    if (!requestColumns.some((existing) => existing.name === column)) {
+      db.exec(`ALTER TABLE registration_requests ADD COLUMN ${column} ${definition}`);
+    }
+  }
   const emailColumns = db.pragma("table_info(registration_email_outbox)") as { name: string }[];
   for (const [column, definition] of [
     ["html_body", "TEXT NOT NULL DEFAULT ''"],

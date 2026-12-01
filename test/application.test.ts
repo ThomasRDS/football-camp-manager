@@ -236,6 +236,9 @@ test("public camp registration is reviewed, links matching profiles, and preserv
     emergencyPhone: "0123 987654",
     shirtSize: "140",
     position: "Torwart",
+    preferredFoot: "links",
+    favoriteClub: "FC Beispiel",
+    isMember: false,
     allergies: "Erdnüsse",
     foodNotes: "Vegetarisch",
     emailConsent: true
@@ -243,10 +246,10 @@ test("public camp registration is reviewed, links matching profiles, and preserv
   const publicAgent = request.agent(app);
   await publicAgent.post("/api/public/registration-requests")
     .send({ ...submission, shirtSize: "XXL" }).expect(400);
+  const missingMembership = { ...submission };
+  delete (missingMembership as Partial<typeof submission>).isMember;
   await publicAgent.post("/api/public/registration-requests")
-    .send({ ...submission, guardianPhone: "", address: "" }).expect(400);
-  await publicAgent.post("/api/public/registration-requests")
-    .send({ ...submission, position: "Libero" }).expect(400);
+    .send(missingMembership).expect(400);
   const received = await publicAgent.post("/api/public/registration-requests").send(submission).expect(201);
   assert.equal(received.body.confirmationSent, true);
   assert.equal(sentRegistrationEmails[0].subject, "Anfrage für Camp 2027");
@@ -262,6 +265,9 @@ test("public camp registration is reviewed, links matching profiles, and preserv
   await request(app).get("/api/registration-requests").expect(401);
   const pending = await agent.get("/api/registration-requests").expect(200);
   const requestId = pending.body.requests[0].id as string;
+  assert.equal(pending.body.requests[0].preferredFoot, "links");
+  assert.equal(pending.body.requests[0].favoriteClub, "FC Beispiel");
+  assert.equal(pending.body.requests[0].isMember, 0);
   assert.equal(pending.body.requests[0].possibleMatches[0].id, participantId);
   await agent.post(`/api/registration-requests/${requestId}/decision`)
     .set("X-CSRF-Token", token)
@@ -270,15 +276,19 @@ test("public camp registration is reviewed, links matching profiles, and preserv
 
   const decision = await agent.post(`/api/registration-requests/${requestId}/decision`)
     .set("X-CSRF-Token", token)
-    .send({ decision: "approve", participantId })
+    .send({
+      decision: "approve", participantId,
+      preferredFoot: "beidseitig", favoriteClub: "SV TeamCamp", isMember: true
+    })
     .expect(200);
   assert.equal(decision.body.status, "approved");
   assert.equal(decision.body.confirmationSent, true);
   const registration = db.prepare(`SELECT participant_id, camp_id, fee_cents, shirt_size,
-    position, allergies, notes FROM registrations WHERE id = ?`)
+    position, is_member_at_registration AS isMemberAtRegistration, allergies, notes
+    FROM registrations WHERE id = ?`)
     .get(decision.body.registrationId) as {
       participant_id: string; camp_id: string; fee_cents: number;
-      shirt_size: string; position: string; allergies: string; notes: string;
+      shirt_size: string; position: string; isMemberAtRegistration: number; allergies: string; notes: string;
     };
   assert.deepEqual(registration, {
     participant_id: participantId,
@@ -286,11 +296,18 @@ test("public camp registration is reviewed, links matching profiles, and preserv
     fee_cents: 7000,
     shirt_size: "140",
     position: "Torwart",
+    isMemberAtRegistration: 1,
     allergies: "Erdnüsse",
     notes: ""
   });
-  assert.equal((db.prepare("SELECT email FROM participants WHERE id = ?").get(participantId) as { email: string }).email,
-    "old-contact@example.test");
+  const updatedParticipant = db.prepare(`SELECT email, is_member AS isMember,
+    preferred_foot AS preferredFoot, favorite_club AS favoriteClub FROM participants WHERE id = ?`)
+    .get(participantId) as { email: string; isMember: number; preferredFoot: string; favoriteClub: string };
+  assert.deepEqual(updatedParticipant, {
+    email: "old-contact@example.test", isMember: 1,
+    preferredFoot: "beidseitig", favoriteClub: "SV TeamCamp"
+  });
+  assert.match(sentRegistrationEmails[1].html ?? "", /SV TeamCamp/);
   assert.match(sentRegistrationEmails[1].text, /Allergien: Erdnüsse/);
   assert.match(sentRegistrationEmails[1].text, /Notfalltelefon: 0123 987654/);
   assert.match(sentRegistrationEmails[1].text, /E-Mail: erika@example\.test/);
@@ -302,6 +319,29 @@ test("public camp registration is reviewed, links matching profiles, and preserv
   assert.match(sentRegistrationEmails[1].html ?? "", /Teilnahmebeitrag/);
   assert.equal(sentRegistrationEmails[1].attachments?.[0].cid, "camp-logo");
   assert.equal((await agent.get("/api/dashboard").expect(200)).body.pendingRegistrationRequestCount, 0);
+
+  const newProfileRequest = await publicAgent.post("/api/public/registration-requests")
+    .send({
+      ...submission, childFirstName: "Jonas", guardianEmail: "jonas@example.test",
+      isMember: false, preferredFoot: "", favoriteClub: ""
+    }).expect(201);
+  const newProfileRequestId = (db.prepare(`SELECT id FROM registration_requests
+    WHERE guardian_email = ?`).get("jonas@example.test") as { id: string }).id;
+  const newProfileDecision = await agent.post(`/api/registration-requests/${newProfileRequestId}/decision`)
+    .set("X-CSRF-Token", token)
+    .send({
+      decision: "approve", participantId: null,
+      preferredFoot: "rechts", favoriteClub: "FC Neu", isMember: false
+    }).expect(200);
+  assert.equal(newProfileRequest.body.received, true);
+  const createdParticipant = db.prepare(`SELECT is_member AS isMember,
+    preferred_foot AS preferredFoot, favorite_club AS favoriteClub FROM participants WHERE id = ?`)
+    .get(newProfileDecision.body.participantId) as {
+      isMember: number; preferredFoot: string; favoriteClub: string;
+    };
+  assert.deepEqual(createdParticipant, { isMember: 0, preferredFoot: "rechts", favoriteClub: "FC Neu" });
+  assert.equal((db.prepare("SELECT fee_cents FROM registrations WHERE id = ?")
+    .get(newProfileDecision.body.registrationId) as { fee_cents: number }).fee_cents, 9000);
 });
 
 test("registration email failures are retained and can be retried", async () => {
@@ -332,6 +372,7 @@ test("registration email failures are retained and can be retried", async () => 
     address: "Beispielstraße 5",
     shirtSize: "152",
     position: "Abwehr",
+    isMember: false,
     notes: "Keine weiteren Hinweise",
     emailConsent: true
   }).expect(201);

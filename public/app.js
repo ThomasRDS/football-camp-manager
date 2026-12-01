@@ -592,6 +592,13 @@ async function renderPublicHome() {
             <div class="field"><label for="request-position">Lieblingsposition</label><select id="request-position" name="position" required>
               <option value="">Bitte auswählen</option>${["Torwart", "Abwehr", "Mittelfeld", "Sturm"].map((position) => `<option value="${position}">${position}</option>`).join("")}
             </select></div>
+            <div class="field"><label for="request-preferred-foot">Lieblingsfuß (optional)</label><select id="request-preferred-foot" name="preferredFoot">
+              <option value="">Keine Angabe</option>${["links", "rechts", "beidseitig"].map((foot) => `<option value="${foot}">${foot[0].toUpperCase()}${foot.slice(1)}</option>`).join("")}
+            </select></div>
+            <div class="field"><label for="request-favorite-club">Lieblingsverein (optional)</label><input id="request-favorite-club" name="favoriteClub" maxlength="120"></div>
+            <div class="field"><label for="request-is-member">Mitglied im Verein?</label><select id="request-is-member" name="isMember" required>
+              <option value="">Bitte auswählen</option><option value="yes">Ja</option><option value="no">Nein</option>
+            </select></div>
             <div class="field"><label for="request-allergies">Allergien / Unverträglichkeiten</label><textarea id="request-allergies" name="allergies" maxlength="2000"></textarea></div>
             <div class="field"><label for="request-food-notes">Essenshinweise</label><textarea id="request-food-notes" name="foodNotes" maxlength="2000"></textarea></div>
             <div class="field full"><label for="request-notes">Zusätzliche Hinweise (optional)</label><textarea id="request-notes" name="notes" maxlength="5000"></textarea></div>
@@ -656,6 +663,7 @@ async function renderPublicHome() {
     const form = new FormData(registrationForm);
     const body = Object.fromEntries(form.entries());
     body.emailConsent = form.has("emailConsent");
+    body.isMember = form.get("isMember") === "yes";
     body.emergencyPhone = form.has("emergencyPhone") ? form.get("emergencyPhone") : body.guardianPhone;
     const campLabel = registrationForm.querySelector("#request-camp").selectedOptions[0]?.textContent.trim() ?? "";
     const confirmationSummary = [
@@ -669,6 +677,9 @@ async function renderPublicHome() {
       `Notfalltelefon: ${body.emergencyPhone}`,
       `Trikotgröße: ${body.shirtSize}`,
       `Lieblingsposition: ${body.position}`,
+      `Lieblingsfuß: ${body.preferredFoot || "Keine Angabe"}`,
+      `Lieblingsverein: ${body.favoriteClub || "Keine Angabe"}`,
+      `Mitglied im Verein: ${body.isMember ? "Ja" : "Nein"}`,
       `Allergien / Unverträglichkeiten: ${body.allergies || "Keine Angabe"}`,
       `Essenshinweise: ${body.foodNotes || "Keine Angabe"}`,
       `Zusätzliche Hinweise: ${body.notes || "Keine Angabe"}`,
@@ -724,6 +735,15 @@ async function renderRegistrationRequests(status = "pending") {
         <p><strong>Adresse:</strong> ${escapeHtml(item.address || "Keine Angabe")}</p>
         <p><strong>Notfalltelefon:</strong> ${escapeHtml(item.emergencyPhone || "Keine Angabe")}</p>
         <p><strong>Trikotgröße:</strong> ${escapeHtml(item.shirtSize || "Keine Angabe")} · <strong>Lieblingsposition:</strong> ${escapeHtml(item.position || "Keine Angabe")}</p>
+        ${item.status === "pending" ? `<div class="form-grid registration-request-profile-edit">
+          <div class="field"><label for="request-foot-${item.id}">Lieblingsfuß (optional, anpassbar)</label><select id="request-foot-${item.id}" class="registration-request-foot">
+            <option value="" ${item.preferredFoot ? "" : "selected"}>Keine Angabe</option>${["links", "rechts", "beidseitig"].map((foot) => `<option value="${foot}" ${item.preferredFoot === foot ? "selected" : ""}>${foot[0].toUpperCase()}${foot.slice(1)}</option>`).join("")}
+          </select></div>
+          <div class="field"><label for="request-club-${item.id}">Lieblingsverein (optional, anpassbar)</label><input id="request-club-${item.id}" class="registration-request-club" maxlength="120" value="${escapeHtml(item.favoriteClub || "")}"></div>
+          <div class="field"><label for="request-member-${item.id}">Mitglied im Verein?</label><select id="request-member-${item.id}" class="registration-request-member">
+            <option value="yes" ${item.isMember ? "selected" : ""}>Ja</option><option value="no" ${item.isMember ? "" : "selected"}>Nein</option>
+          </select></div>
+        </div>` : `<p><strong>Lieblingsfuß:</strong> ${escapeHtml(item.preferredFoot || "Keine Angabe")} · <strong>Lieblingsverein:</strong> ${escapeHtml(item.favoriteClub || "Keine Angabe")} · <strong>Vereinsmitglied:</strong> ${item.isMember ? "Ja" : "Nein"}</p>`}
         <p><strong>Allergien:</strong> ${escapeHtml(item.allergies || "Keine Angabe")}</p>
         <p><strong>Essenshinweise:</strong> ${escapeHtml(item.foodNotes || "Keine Angabe")}</p>
         <p><strong>Weitere Hinweise:</strong> ${escapeHtml(item.notes || "Keine Angabe")}</p>
@@ -760,6 +780,9 @@ async function renderRegistrationRequests(status = "pending") {
         return;
       }
       body.participantId = selectedParticipantId === "new" ? null : selectedParticipantId;
+      body.preferredFoot = panel.querySelector(".registration-request-foot").value;
+      body.favoriteClub = panel.querySelector(".registration-request-club").value.trim();
+      body.isMember = panel.querySelector(".registration-request-member").value === "yes";
     }
     try {
       const result = await api(`/api/registration-requests/${panel.dataset.requestId}/decision`, {
@@ -1838,6 +1861,10 @@ function renderParticipantForm(person = null, returnToCamp = null) {
         <div class="field full"><label for="address">Adresse</label><input id="address" name="address" maxlength="250" value="${value("address")}"></div>
         <label class="check-field field"><input type="checkbox" name="isMember" ${person?.isMember ? "checked" : ""}> Vereinsmitglied</label>
         <label class="check-field field"><input type="checkbox" name="isCoach" ${person?.isCoach ? "checked" : ""}> Trainer/in</label>
+        <div class="field"><label for="preferredFoot">Lieblingsfuß (optional)</label><select id="preferredFoot" name="preferredFoot">
+          <option value="">Keine Angabe</option>${["links", "rechts", "beidseitig"].map((foot) => `<option value="${foot}" ${person?.preferredFoot === foot ? "selected" : ""}>${foot[0].toUpperCase()}${foot.slice(1)}</option>`).join("")}
+        </select></div>
+        <div class="field"><label for="favoriteClub">Lieblingsverein (optional)</label><input id="favoriteClub" name="favoriteClub" maxlength="120" value="${value("favoriteClub")}"></div>
         <div class="field full"><label for="allergies">Allergien</label><textarea id="allergies" name="allergies" maxlength="2000">${value("allergies")}</textarea></div>
         <div class="field full"><label for="foodNotes">Essenshinweise</label><textarea id="foodNotes" name="foodNotes" maxlength="2000">${value("foodNotes")}</textarea></div>
         <div class="field full"><label for="notes">Anmerkungen</label><textarea id="notes" name="notes" maxlength="5000">${value("notes")}</textarea></div>
@@ -1870,7 +1897,7 @@ async function renderParticipantDetail(id) {
       <div class="actions"><button class="button" id="edit-person">Bearbeiten</button><button class="button" id="back">Zurück</button></div></section>
     <section class="grid">
       <article class="card"><h2>Kontaktdaten</h2><p>${escapeHtml(participant.address || "Keine Adresse")}</p><p>${escapeHtml(participant.email || "Keine E-Mail")} · ${escapeHtml(participant.phone || "Kein Telefon")}</p><p>Notfall: ${escapeHtml(participant.emergencyPhone || "–")}</p></article>
-      <article class="card"><h2>Profil</h2><p>Geburtsdatum: ${date(participant.birthDate)}</p><p>Mitglied: ${participant.isMember ? "Ja" : "Nein"} · Trainer/in: ${participant.isCoach ? "Ja" : "Nein"}</p><p>Allergien: ${escapeHtml(participant.allergies || "Keine angegeben")}</p><p>Essenshinweise: ${escapeHtml(participant.foodNotes || "Keine")}</p><p>Anmerkungen: ${escapeHtml(participant.notes || "Keine")}</p></article>
+      <article class="card"><h2>Profil</h2><p>Geburtsdatum: ${date(participant.birthDate)}</p><p>Mitglied: ${participant.isMember ? "Ja" : "Nein"} · Trainer/in: ${participant.isCoach ? "Ja" : "Nein"}</p><p>Lieblingsfuß: ${escapeHtml(participant.preferredFoot || "Keine Angabe")}</p><p>Lieblingsverein: ${escapeHtml(participant.favoriteClub || "Keine Angabe")}</p><p>Allergien: ${escapeHtml(participant.allergies || "Keine angegeben")}</p><p>Essenshinweise: ${escapeHtml(participant.foodNotes || "Keine")}</p><p>Anmerkungen: ${escapeHtml(participant.notes || "Keine")}</p></article>
     </section>
     <section class="toolbar"><h2>Camp-Historie</h2></section>
     ${registrations.length ? `<div class="table-wrap"><table><thead><tr><th>Camp</th><th>Angemeldet</th><th>Status</th><th>Zahlung</th><th>Skill</th><th>Trikot</th><th>Lieblingsposition</th><th>Gebühr</th><th>Aktion</th></tr></thead><tbody>

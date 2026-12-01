@@ -77,6 +77,8 @@ interface ParticipantRecord {
   emergency_phone: string;
   is_member: number;
   is_coach: number;
+  preferred_foot: string;
+  favorite_club: string;
   allergies: string;
   food_notes: string;
   notes: string;
@@ -280,6 +282,8 @@ const participantInput = z.object({
   emergencyPhone: z.string().max(40).default(""),
   isMember: z.boolean().default(false),
   isCoach: z.boolean().default(false),
+  preferredFoot: z.enum(["", "links", "rechts", "beidseitig"]).default(""),
+  favoriteClub: z.string().trim().max(120).default(""),
   allergies: z.string().max(2000).default(""),
   foodNotes: z.string().max(2000).default(""),
   notes: z.string().max(5000).default("")
@@ -296,6 +300,9 @@ const publicRegistrationRequestInput = z.object({
   emergencyPhone: z.string().trim().max(40).default(""),
   shirtSize: z.enum(["140", "152", "164", "S", "M", "L"]),
   position: z.enum(registrationPositions),
+  preferredFoot: z.enum(["", "links", "rechts", "beidseitig"]).default(""),
+  favoriteClub: z.string().trim().max(120).default(""),
+  isMember: z.boolean(),
   allergies: z.string().trim().max(2000).default(""),
   foodNotes: z.string().trim().max(2000).default(""),
   notes: z.string().trim().max(5000).default(""),
@@ -342,7 +349,13 @@ const registrationEmailTemplateInput = z.object({
   body: z.string().trim().min(1).max(20000)
 });
 const registrationRequestDecisionInput = z.union([
-  z.object({ decision: z.literal("approve"), participantId: z.string().uuid().nullable() }),
+  z.object({
+    decision: z.literal("approve"),
+    participantId: z.string().uuid().nullable(),
+    preferredFoot: z.enum(["", "links", "rechts", "beidseitig"]),
+    favoriteClub: z.string().trim().max(120),
+    isMember: z.boolean()
+  }),
   z.object({ decision: z.literal("reject") })
 ]);
 const registrationDetailsInput = z.object({
@@ -2005,11 +2018,13 @@ export function createApplication(options: AppOptions): express.Express {
       db.prepare(`INSERT INTO registration_requests
         (id, camp_id, child_first_name, child_last_name, child_birth_date, guardian_name,
          guardian_email, guardian_phone, address, emergency_phone, shirt_size, position,
-         allergies, food_notes, notes, email_consent_at, email_consent_version, submitted_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+         preferred_foot, favorite_club, is_member, allergies, food_notes, notes,
+         email_consent_at, email_consent_version, submitted_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(requestId, camp.id, input.childFirstName, input.childLastName, input.childBirthDate,
           input.guardianName, input.guardianEmail, input.guardianPhone, input.address,
-          input.emergencyPhone, input.shirtSize, input.position, input.allergies,
+          input.emergencyPhone, input.shirtSize, input.position, input.preferredFoot,
+          input.favoriteClub, Number(input.isMember), input.allergies,
           input.foodNotes, input.notes, submittedAt, "registration-email-v1", submittedAt);
       enqueueRegistrationEmail(db, requestId, "receipt", input.guardianEmail, receipt, submittedAt, logo);
     })();
@@ -2035,7 +2050,8 @@ export function createApplication(options: AppOptions): express.Express {
       rr.child_birth_date AS childBirthDate, rr.guardian_name AS guardianName,
       rr.guardian_email AS guardianEmail, rr.guardian_phone AS guardianPhone,
       rr.address, rr.emergency_phone AS emergencyPhone, rr.shirt_size AS shirtSize,
-      rr.position, rr.allergies, rr.food_notes AS foodNotes, rr.notes,
+      rr.position, rr.preferred_foot AS preferredFoot, rr.favorite_club AS favoriteClub,
+      rr.is_member AS isMember, rr.allergies, rr.food_notes AS foodNotes, rr.notes,
       rr.participant_id AS participantId, rr.registration_id AS registrationId,
       rr.submitted_at AS submittedAt, rr.reviewed_at AS reviewedAt,
       (SELECT status FROM registration_email_outbox e WHERE e.request_id = rr.id
@@ -2049,7 +2065,7 @@ export function createApplication(options: AppOptions): express.Express {
       .all(status, status);
     const requests = (rows as {
       id: string; campId: string; childFirstName: string; childLastName: string;
-      childBirthDate: string;
+      childBirthDate: string; preferredFoot: string; favoriteClub: string; isMember: number;
     }[]).map((registrationRequest) => ({
       ...registrationRequest,
       possibleMatches: db.prepare(`SELECT id, first_name AS firstName, last_name AS lastName,
@@ -2085,7 +2101,8 @@ export function createApplication(options: AppOptions): express.Express {
         id: string; camp_id: string; status: "pending"; child_first_name: string;
         child_last_name: string; child_birth_date: string; guardian_name: string;
         guardian_email: string; guardian_phone: string; address: string; emergency_phone: string;
-        shirt_size: string; position: string; allergies: string; food_notes: string; notes: string;
+        shirt_size: string; position: string; preferred_foot: string; favorite_club: string;
+        is_member: number; allergies: string; food_notes: string; notes: string;
         camp_title: string; camp_location: string; camp_starts_on: string; camp_ends_on: string;
         member_fee_cents: number; non_member_fee_cents: number;
         camp_logo_file_id: string | null; bank_transfer_enabled: number; payment_recipient: string;
@@ -2128,26 +2145,34 @@ export function createApplication(options: AppOptions): express.Express {
               "Das gewählte Teilnehmerprofil stimmt nicht mit Name, Vorname und Geburtsdatum der Anfrage überein.");
           }
           participantId = participant.id;
+          db.prepare(`UPDATE participants SET is_member = ?, preferred_foot = ?, favorite_club = ?,
+            updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+            .run(Number(parsed.data.isMember), parsed.data.preferredFoot, parsed.data.favoriteClub, participantId);
         } else {
           participantId = randomUUID();
           db.prepare(`INSERT INTO participants
             (id, first_name, last_name, birth_date, address, email, phone, emergency_phone,
-             allergies, food_notes)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+             is_member, preferred_foot, favorite_club, allergies, food_notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
             .run(participantId, registrationRequest.child_first_name, registrationRequest.child_last_name,
               registrationRequest.child_birth_date, registrationRequest.address, registrationRequest.guardian_email,
-              registrationRequest.guardian_phone, registrationRequest.emergency_phone,
+              registrationRequest.guardian_phone, registrationRequest.emergency_phone, Number(parsed.data.isMember),
+              parsed.data.preferredFoot, parsed.data.favoriteClub,
               registrationRequest.allergies, registrationRequest.food_notes);
           db.prepare(`INSERT INTO participant_logs (id, participant_id, event, detail, occurred_at)
             VALUES (?, ?, 'profile_created', ?, ?)`)
             .run(randomUUID(), participantId, "Teilnehmerprofil aus freigegebener Camp-Anfrage angelegt", decidedAt);
         }
-        const participant = db.prepare("SELECT is_member AS isMember FROM participants WHERE id = ?")
-          .get(participantId) as { isMember: number };
-        const isMember = participant.isMember === 1;
+        const isMember = parsed.data.isMember;
         const feeCents = isMember
           ? registrationRequest.member_fee_cents : registrationRequest.non_member_fee_cents;
-        email = registrationApprovalEmail({ ...registrationRequest, fee_cents: feeCents },
+        email = registrationApprovalEmail({
+          ...registrationRequest,
+          preferred_foot: parsed.data.preferredFoot,
+          favorite_club: parsed.data.favoriteClub,
+          is_member: Number(isMember),
+          fee_cents: feeCents
+        },
           Boolean(logo), getRegistrationEmailTemplate(db, "approved"));
         registrationId = randomUUID();
         try {
@@ -2168,6 +2193,11 @@ export function createApplication(options: AppOptions): express.Express {
         db.prepare(`INSERT INTO participant_logs (id, participant_id, event, detail, occurred_at)
           VALUES (?, ?, 'camp_registration', ?, ?)`)
           .run(randomUUID(), participantId, `Zu Camp „${registrationRequest.camp_title}“ angemeldet`, decidedAt);
+      }
+      if (parsed.data.decision === "approve") {
+        db.prepare(`UPDATE registration_requests SET preferred_foot = ?, favorite_club = ?, is_member = ?
+          WHERE id = ?`).run(parsed.data.preferredFoot, parsed.data.favoriteClub,
+          Number(parsed.data.isMember), requestId);
       }
       db.prepare(`UPDATE registration_requests SET status = ?, participant_id = ?,
         registration_id = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ? AND status = 'pending'`)
@@ -2902,10 +2932,11 @@ export function createApplication(options: AppOptions): express.Express {
     const createProfile = db.transaction(() => {
       db.prepare(`INSERT INTO participants
         (id, first_name, last_name, birth_date, address, email, phone, emergency_phone,
-         is_member, is_coach, allergies, food_notes, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+         is_member, is_coach, preferred_foot, favorite_club, allergies, food_notes, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, input.firstName, input.lastName, input.birthDate, input.address, input.email, input.phone,
-          input.emergencyPhone, Number(input.isMember), Number(input.isCoach), input.allergies, input.foodNotes, input.notes);
+          input.emergencyPhone, Number(input.isMember), Number(input.isCoach), input.preferredFoot,
+          input.favoriteClub, input.allergies, input.foodNotes, input.notes);
       db.prepare("INSERT INTO participant_logs (id, participant_id, event, detail, occurred_at) VALUES (?, ?, ?, ?, ?)")
         .run(randomUUID(), id, "profile_created", "Teilnehmerprofil angelegt", now);
     });
@@ -2935,10 +2966,11 @@ export function createApplication(options: AppOptions): express.Express {
     }
     const result = db.prepare(`UPDATE participants SET first_name = ?, last_name = ?, birth_date = ?,
       address = ?, email = ?, phone = ?, emergency_phone = ?, is_member = ?, is_coach = ?,
-      allergies = ?, food_notes = ?, notes = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+      preferred_foot = ?, favorite_club = ?, allergies = ?, food_notes = ?, notes = ?,
+      updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
       .run(input.firstName, input.lastName, input.birthDate, input.address, input.email, input.phone,
-        input.emergencyPhone, Number(input.isMember), Number(input.isCoach), input.allergies,
-        input.foodNotes, input.notes, participantId);
+        input.emergencyPhone, Number(input.isMember), Number(input.isCoach), input.preferredFoot,
+        input.favoriteClub, input.allergies, input.foodNotes, input.notes, participantId);
     if (result.changes === 0) {
       response.status(404).json({ error: "Teilnehmerprofil nicht gefunden." });
       return;
@@ -5169,6 +5201,9 @@ interface RegistrationRequestEmailData {
   emergency_phone: string;
   shirt_size: string;
   position: string;
+  preferred_foot: string;
+  favorite_club: string;
+  is_member: number;
   allergies: string;
   food_notes: string;
   notes: string;
@@ -5224,6 +5259,9 @@ function registrationApprovalEmail(
     ["Notfalltelefon", valueOrDash(registrationRequest.emergency_phone)],
     ["Trikotgröße", valueOrDash(registrationRequest.shirt_size)],
     ["Lieblingsposition", valueOrDash(registrationRequest.position)],
+    ["Lieblingsfuß", valueOrDash(registrationRequest.preferred_foot)],
+    ["Lieblingsverein", valueOrDash(registrationRequest.favorite_club)],
+    ["Vereinsmitglied", registrationRequest.is_member === 1 ? "Ja" : "Nein"],
     ["Allergien", valueOrDash(registrationRequest.allergies)],
     ["Essenshinweise", valueOrDash(registrationRequest.food_notes)],
     ["Weitere Hinweise", valueOrDash(registrationRequest.notes)]
@@ -7050,6 +7088,8 @@ function toParticipantDto(person: ParticipantRecord) {
     emergencyPhone: person.emergency_phone,
     isMember: person.is_member === 1,
     isCoach: person.is_coach === 1,
+    preferredFoot: person.preferred_foot,
+    favoriteClub: person.favorite_club,
     allergies: person.allergies,
     foodNotes: person.food_notes,
     notes: person.notes,
