@@ -1116,7 +1116,8 @@ function beamerMatches(matches, showGroup = false, groupLabel = "Gr.") {
 }
 
 function beamerRoundRobinMatchCards(matches) {
-  return `<div class="beamer-match-cards">${matches.map((match) => `
+  const density = matches.length > 4 ? "dense" : matches.length > 2 ? "medium" : "spacious";
+  return `<div class="beamer-match-cards beamer-match-cards-${density}">${matches.map((match) => `
     <article class="beamer-match-card">
       <header class="beamer-match-card-header">
         <span class="beamer-match-number">Spiel ${match.number}</span>
@@ -1161,8 +1162,10 @@ function buildBeamerSlides(tournament, publicView) {
       matchdays.set(match.round, dayMatches);
     }
     const allMatches = [...matchdays].sort(([left], [right]) => left - right);
-    const matchCapacity = Math.max(2,
-      Math.floor((window.innerHeight - 180) / 190) * Math.max(1, Math.floor(window.innerWidth / 620)));
+    const matchColumns = Math.max(1, Math.floor((window.innerWidth * .64 - 50) / 220));
+    const cardHeight = Math.max(128, Math.min(170, window.innerHeight * .2));
+    const matchRows = Math.max(1, Math.floor((window.innerHeight - Math.max(220, window.innerHeight * .32)) / cardHeight));
+    const matchCapacity = matchColumns * matchRows;
     const pages = [];
     let page = [];
     let pageMatchCount = 0;
@@ -1368,7 +1371,8 @@ async function renderBeamer() {
       <section class="beamer-slide"><div class="beamer-slide-heading"><h2>${escapeHtml(slide.title)}</h2>
         ${tournament.winner ? `<span class="beamer-winner">Sieger: ${escapeHtml(tournament.winner)}</span>` : ""}</div>
         ${slide.content}</section>
-      <footer class="beamer-footer"><span class="beamer-slide-count">Ansicht ${slideIndex + 1} von ${slides.length}</span>
+      <footer class="beamer-footer"><div class="beamer-footer-group">
+        <span class="beamer-slide-count">Ansicht ${slideIndex + 1} von ${slides.length}</span>
         <div class="beamer-controls"><button class="button beamer-button" type="button" id="beamer-prev" aria-label="Vorherige Ansicht">‹</button>
           <button class="button beamer-button" type="button" id="beamer-next" aria-label="Nächste Ansicht">›</button>
           <button class="button beamer-button" type="button" id="beamer-fullscreen">Vollbild</button></div>
@@ -1376,7 +1380,8 @@ async function renderBeamer() {
           ? `<a class="beamer-qr-link" href="/turnier/${encodeURIComponent(publicToken)}" target="_blank" rel="noopener noreferrer">
               <img class="beamer-qr" src="/api/public/tournaments/${encodeURIComponent(publicToken)}/qr.svg" alt="">
               <span><strong>Spielplan scannen</strong><small>Ergebnisse am Handy</small></span></a>`
-          : `<span class="beamer-status">Interne Anzeige</span>`}</footer>
+          : `<span class="beamer-status">Interne Anzeige</span>`}
+      </div></footer>
     </main>`;
     document.querySelector("#beamer-prev").addEventListener("click", () => { slideIndex = (slideIndex - 1 + slides.length) % slides.length; draw(); });
     document.querySelector("#beamer-next").addEventListener("click", () => { slideIndex = (slideIndex + 1) % slides.length; draw(); });
