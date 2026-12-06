@@ -94,6 +94,12 @@ const dateTimeLocal = (value) => {
   const [day, time = ""] = String(value).split("T");
   return time ? `${date(day)} · ${time.slice(0, 5)}` : dateTime(value);
 };
+function timeInput(id, name, value, { min, max, quarters = false } = {}) {
+  const minutesPattern = quarters ? "(00|15|30|45)" : "[0-5][0-9]";
+  return `<input id="${id}" name="${name}" type="text" inputmode="text" pattern="([01][0-9]|2[0-3]):${minutesPattern}"
+    maxlength="5" placeholder="HH:MM" title="Uhrzeit im 24-Stunden-Format, z. B. 08:30"
+    autocomplete="off" required value="${escapeHtml(value)}"${min ? ` data-min="${escapeHtml(min)}"` : ""}${max ? ` data-max="${escapeHtml(max)}"` : ""}>`;
+}
 const localDateValue = (value = new Date()) => {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit"
@@ -262,7 +268,7 @@ function durationLabel(minutes) {
 function scheduleFields(tournament, prefix = "schedule") {
   return `<div class="tournament-schedule-fields">
     <div class="field"><label for="${prefix}-start-date">Turniertag</label><input id="${prefix}-start-date" name="startDate" type="date" required value="${escapeHtml(tournament.startDate)}"></div>
-    <div class="field"><label for="${prefix}-start-time">Startzeit</label><input id="${prefix}-start-time" name="startTime" type="time" required value="${escapeHtml(tournament.startTime)}"></div>
+    <div class="field"><label for="${prefix}-start-time">Startzeit (24 Std.)</label>${timeInput(`${prefix}-start-time`, "startTime", tournament.startTime)}</div>
     <div class="field"><label for="${prefix}-duration">Minuten je Partie</label><input id="${prefix}-duration" name="matchDurationMinutes" type="number" min="1" max="300" required value="${tournament.matchDurationMinutes}"></div>
     <div class="field"><label for="${prefix}-break">Wechsel-/Pufferzeit je Feld</label><input id="${prefix}-break" name="breakMinutes" type="number" min="0" max="240" required value="${tournament.breakMinutes}"></div>
     <div class="field"><label for="${prefix}-courts">Spielfelder gleichzeitig</label><input id="${prefix}-courts" name="venueCount" type="number" min="1" max="32" required value="${tournament.venueCount}"></div>
@@ -319,6 +325,17 @@ function renderWorldCupGroups(tournament) {
           ${!tournament.knockoutStarted && groupsComplete ? `<td><label class="check-field"><input class="world-cup-qualifier" type="checkbox" value="${team.teamId}" ${index < tournament.qualifiersPerGroup ? "checked" : ""} aria-label="${escapeHtml(team.name)} für K.-o.-Phase auswählen"></label></td>` : ""}</tr>`).join("")}
       </tbody></table></div>
       </section>`;
+  region.querySelectorAll("input[data-min], input[data-max]").forEach((input) => {
+      const validate = () => {
+        const outsideRange = (input.dataset.min && input.value < input.dataset.min) ||
+          (input.dataset.max && input.value > input.dataset.max);
+        input.setCustomValidity(input.value && outsideRange
+          ? `Bitte eine Uhrzeit zwischen ${input.dataset.min} und ${input.dataset.max} eingeben.`
+          : "");
+      };
+      input.addEventListener("input", validate);
+      validate();
+  });
   }).join("");
   const transition = !tournament.knockoutStarted && groupsComplete ? `<form class="panel world-cup-transition" id="start-worldcup-knockout">
     <h3>Zur K.-o.-Phase wechseln</h3>
@@ -574,11 +591,13 @@ async function renderPublicHome() {
         <div id="public-registration-content" hidden><form id="public-registration-form">
           <div class="form-grid">
             <div class="field full"><label for="request-camp">Bevorstehendes Camp</label><select id="request-camp" name="campId" required>
-              <option value="">Bitte Camp auswählen</option>${registrationInfo.camps.map((camp) => `<option value="${camp.id}">${escapeHtml(camp.title)} · ${date(camp.startsOn)}–${date(camp.endsOn)} · ${escapeHtml(camp.location)}</option>`).join("")}
+              <option value="">Bitte Camp auswählen</option>${registrationInfo.camps.map((camp) => `<option value="${camp.id}">${escapeHtml(camp.title)} · ${date(camp.startsOn)}–${date(camp.endsOn)} · ${escapeHtml(camp.location)} · Mitglied ${money(camp.memberFee)} / Nichtmitglied ${money(camp.nonMemberFee)}${camp.spotsRemaining === null ? "" : ` · noch ${camp.spotsRemaining} ${camp.spotsRemaining === 1 ? "Platz" : "Plätze"}`}</option>`).join("")}
             </select></div>
+                <h3 class="field full registration-section-heading">Kind</h3>
             <div class="field"><label for="request-child-first-name">Vorname des Kindes</label><input id="request-child-first-name" name="childFirstName" maxlength="80" autocomplete="given-name" required></div>
             <div class="field"><label for="request-child-last-name">Nachname des Kindes</label><input id="request-child-last-name" name="childLastName" maxlength="80" autocomplete="family-name" required></div>
             <div class="field"><label for="request-birth-date">Geburtsdatum</label><input id="request-birth-date" name="childBirthDate" type="date" required></div>
+                <h3 class="field full registration-section-heading">Sorgeberechtigte und Notfallkontakt</h3>
             <div class="field"><label for="request-guardian-name">Name Sorgeberechtigte/r</label><input id="request-guardian-name" name="guardianName" maxlength="120" autocomplete="name" required></div>
             <div class="field"><label for="request-guardian-email">E-Mail für Bestätigungen</label><input id="request-guardian-email" name="guardianEmail" type="email" maxlength="254" autocomplete="email" required></div>
             <div class="field"><label for="request-guardian-phone">Telefon Sorgeberechtigte/r</label><input id="request-guardian-phone" name="guardianPhone" maxlength="40" autocomplete="tel" required></div>
@@ -586,6 +605,7 @@ async function renderPublicHome() {
             <label class="check-field field full"><input id="request-emergency-same" type="checkbox" checked>
               Notfalltelefon ist identisch mit der Telefonnummer des/der Sorgeberechtigten</label>
             <div class="field" id="request-emergency-field" hidden><label for="request-emergency-phone">Abweichendes Notfalltelefon</label><input id="request-emergency-phone" name="emergencyPhone" maxlength="40" autocomplete="tel" disabled></div>
+            <h3 class="field full registration-section-heading">Fußball, Gesundheit und Verpflegung</h3>
             <div class="field"><label for="request-shirt-size">Trikotgröße</label><select id="request-shirt-size" name="shirtSize" required>
               <option value="">Bitte auswählen</option>${["140", "152", "164", "S", "M", "L"].map((size) => `<option value="${size}">${size}</option>`).join("")}
             </select></div>
@@ -599,11 +619,11 @@ async function renderPublicHome() {
             <div class="field"><label for="request-is-member">Mitglied im Verein?</label><select id="request-is-member" name="isMember" required>
               <option value="">Bitte auswählen</option><option value="yes">Ja</option><option value="no">Nein</option>
             </select></div>
-            <div class="field"><label for="request-allergies">Allergien / Unverträglichkeiten</label><textarea id="request-allergies" name="allergies" maxlength="2000"></textarea></div>
-            <div class="field"><label for="request-food-notes">Essenshinweise</label><textarea id="request-food-notes" name="foodNotes" maxlength="2000"></textarea></div>
+            <div class="field"><label for="request-allergies">Allergien / Unverträglichkeiten (optional)</label><textarea id="request-allergies" name="allergies" maxlength="2000"></textarea></div>
+            <div class="field"><label for="request-food-notes">Essenshinweise (optional)</label><textarea id="request-food-notes" name="foodNotes" maxlength="2000"></textarea></div>
             <div class="field full"><label for="request-notes">Zusätzliche Hinweise (optional)</label><textarea id="request-notes" name="notes" maxlength="5000"></textarea></div>
             <label class="check-field field full"><input type="checkbox" name="emailConsent" required>
-              Ich bin einverstanden, dass meine Angaben einschließlich Allergien und Notfallkontakt in den Bestätigungsmails an die angegebene E-Mail-Adresse übermittelt werden.</label>
+              Ich bin einverstanden, dass meine Angaben einschließlich Allergien und Notfallkontakt in den Bestätigungsmails an die angegebene E-Mail-Adresse übermittelt werden. <a href="/datenschutz.html" target="_blank" rel="noopener noreferrer">Datenschutzhinweise</a>.</label>
           </div>
           <p class="muted">Du erhältst eine Eingangsbestätigung. Nach Prüfung durch das Camp-Team folgt eine Teilnahmebestätigung oder Rückmeldung. Allergie- und Notfallangaben können besonders sensible Informationen enthalten.</p>
           <div class="form-actions"><button class="button primary" type="submit">Anfrage senden</button></div>
@@ -1084,9 +1104,9 @@ function beamerStandingTable(rows, showRank = false, rankKey = null) {
       <td>${row.goalsFor}:${row.goalsAgainst}</td><td>${row.goalDifference > 0 ? "+" : ""}${row.goalDifference}</td><td>${row.points}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
-function beamerMatches(matches, showGroup = false) {
-  return `<div class="beamer-table-wrap"><table class="beamer-table beamer-match-table"><thead><tr>
-    <th>Spiel</th>${showGroup ? "<th>Gr.</th>" : ""}<th>Heim</th><th>Ergebnis</th><th>Gast</th><th>Platz</th><th>Uhrzeit</th></tr></thead><tbody>
+function beamerMatches(matches, showGroup = false, groupLabel = "Gr.") {
+  return `<div class="beamer-table-wrap"><table class="beamer-table beamer-match-table${showGroup ? " beamer-match-table-with-group" : ""}"><thead><tr>
+    <th>Spiel</th>${showGroup ? `<th>${escapeHtml(groupLabel)}</th>` : ""}<th>Heim</th><th>Ergebnis</th><th>Gast</th><th>Platz</th><th>Uhrzeit</th></tr></thead><tbody>
     ${matches.map((match) => `<tr><td>${match.number}</td>
       ${showGroup ? `<td>${escapeHtml(match.groupName || `Gruppe ${match.groupNumber}`)}</td>` : ""}
       <td>${escapeHtml(match.homeTeam)}</td>
@@ -1118,19 +1138,40 @@ function buildBeamerSlides(tournament, publicView) {
       matchdays.set(match.round, dayMatches);
     }
     const allMatches = [...matchdays].sort(([left], [right]) => left - right);
-    const matchCapacity = Math.max(3, Math.floor(rowsPerSlide * .7));
+    const matchCapacity = Math.max(4, Math.floor(rowsPerSlide * .7));
+    const pages = [];
+    let page = [];
+    let pageMatchCount = 0;
+    const addPage = () => {
+      if (page.length) pages.push(page);
+      page = [];
+      pageMatchCount = 0;
+    };
     for (const [matchday, matches] of allMatches) {
       for (let offset = 0; offset < matches.length; offset += matchCapacity) {
         const pageMatches = matches.slice(offset, offset + matchCapacity);
-        const segment = matches.length > matchCapacity ? ` · Spiele ${offset + 1}–${offset + pageMatches.length}` : "";
-        slides.push({
-          title: `Spieltag ${matchday} von ${matchdays.size}${segment}`,
-          content: `<div class="beamer-columns beamer-league-layout">
-            <section class="beamer-standings"><h3>${tournament.complete ? "Abschlusstabelle" : "Aktuelle Ligatabelle"}</h3>${beamerStandingTable(tournament.standings, true)}</section>
-            <section class="beamer-fixtures"><h3>Spiele des Spieltags</h3>${beamerMatches(pageMatches)}</section>
-          </div>`
-        });
+        if (pageMatchCount && pageMatchCount + pageMatches.length > matchCapacity) addPage();
+        page.push({ matchday, matches: pageMatches, offset, total: matches.length });
+        pageMatchCount += pageMatches.length;
+        if (offset + pageMatches.length < matches.length) addPage();
       }
+    }
+    addPage();
+    for (const pageDays of pages) {
+      const firstDay = pageDays[0].matchday;
+      const lastDay = pageDays[pageDays.length - 1].matchday;
+      const title = firstDay === lastDay
+        ? `Spieltag ${firstDay} von ${matchdays.size}${pageDays[0].total > pageDays[0].matches.length
+          ? ` · Spiele ${pageDays[0].offset + 1}–${pageDays[0].offset + pageDays[0].matches.length}` : ""}`
+        : `Spieltage ${firstDay}–${lastDay} von ${matchdays.size}`;
+      slides.push({
+        title,
+        content: `<div class="beamer-columns beamer-league-layout">
+          <section class="beamer-standings"><h3>${tournament.complete ? "Abschlusstabelle" : "Aktuelle Ligatabelle"}</h3>${beamerStandingTable(tournament.standings, true)}</section>
+          <section class="beamer-fixtures"><h3>Spiele</h3>${beamerMatches(pageDays.flatMap((day) =>
+            day.matches.map((match) => ({ ...match, groupName: `Spieltag ${day.matchday}` }))), true, "Spieltag")}</section>
+        </div>`
+      });
     }
     if (!allMatches.length) {
       slides.push({
@@ -1357,7 +1398,7 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
         <div class="field"><label for="standalone-size">Spieler je Team (max.)</label><input id="standalone-size" name="teamSize" type="number" min="1" max="30" value="5" required></div>
         <div class="field"><label for="standalone-venues">Spielfelder</label><input id="standalone-venues" name="venueCount" type="number" min="1" max="32" value="2" required></div>
         <div class="field"><label for="standalone-date">Turniertag</label><input id="standalone-date" name="startDate" type="date" value="${localDateValue()}" required></div>
-        <div class="field"><label for="standalone-time">Startzeit</label><input id="standalone-time" name="startTime" type="time" value="09:00" required></div>
+        <div class="field"><label for="standalone-time">Startzeit (24 Std.)</label>${timeInput("standalone-time", "startTime", "09:00")}</div>
         <div class="field"><label for="standalone-duration">Minuten je Partie</label><input id="standalone-duration" name="matchDurationMinutes" type="number" min="1" max="300" value="15" required></div>
         <div class="field"><label for="standalone-break">Wechsel-/Pufferzeit</label><input id="standalone-break" name="breakMinutes" type="number" min="0" max="240" value="5" required></div>
         <div class="field"><label for="standalone-group-size">Teams pro Gruppe (WM)</label><input name="groupSize" type="number" min="2" max="16" value="4"></div>
@@ -1798,7 +1839,7 @@ async function renderCampHome(campId) {
       <div class="camp-welcome"><div><span class="pill">Camp-Arbeitsbereich</span>
         <h2>Willkommen im Camp</h2><p class="muted">Wähle einen Bereich im Camp-Menü, um Planung und Durchführung zu verwalten.</p></div></div>
       <section class="camp-metrics" aria-label="Camp-Kennzahlen">
-        <article class="camp-metric"><span>Angemeldete Teilnehmende</span><strong>${active.length}</strong></article>
+        <article class="camp-metric"><span>Angemeldete Teilnehmende${camp.maxParticipants === null ? "" : " / Kontingent"}</span><strong>${active.length}${camp.maxParticipants === null ? "" : ` / ${camp.maxParticipants}`}</strong></article>
         <article class="camp-metric"><span>Bezahlt</span><strong>${paid.length}</strong></article>
         <article class="camp-metric"><span>Offene Beiträge</span><strong>${active.length - paid.length}</strong></article>
         <article class="camp-metric"><span>Heute auf dem Platz</span><strong>${attendance.summary.presentCount}</strong></article>
@@ -2780,6 +2821,10 @@ const scheduleCategories = [
   "Anreise", "Begrüßung", "Aufwärmen", "Training", "Technik", "Taktik",
   "Turnier", "Spiel", "Pause", "Essen", "Freizeit", "Abschluss", "Abreise"
 ];
+const scheduleCategoryClass = (category) => {
+  const index = scheduleCategories.indexOf(category);
+  return index < 0 ? "" : `schedule-category-${index}`;
+};
 
 function renderSchoolSchedule(camp, days, activities) {
   const toMinutes = (value) => {
@@ -2811,13 +2856,21 @@ function renderSchoolSchedule(camp, days, activities) {
       });
     const laneCount = Math.max(laneEnds.length, 1);
     const blocks = scheduled.map(({ activity, lane, activityStart, activityEnd }) => `
-      <article class="school-plan-activity${activityEnd - activityStart < 45 ? " school-plan-activity-compact" : ""}" title="${escapeHtml(`${activity.startsAt}–${activity.endsAt} · ${activity.title}${activity.location ? ` · ${activity.location}` : ""}`)}"
+      <article class="school-plan-activity ${scheduleCategoryClass(activity.category)}${activityEnd - activityStart < 45 ? " school-plan-activity-compact" : ""}" title="${escapeHtml([
+        `${dateLabel(activity.date)} · ${activity.startsAt}–${activity.endsAt}`,
+        activity.category,
+        activity.title,
+        activity.description,
+        activity.location ? `Ort: ${activity.location}` : "",
+        activity.coaches.length ? `Trainer: ${activity.coaches.map((coach) => `${coach.firstName} ${coach.lastName}`).join(", ")}` : "Keine Trainer zugewiesen"
+      ].filter(Boolean).join("\n"))}"
         style="top:${((activityStart - start) / duration) * 100}%;height:${((activityEnd - activityStart) / duration) * 100}%;left:${(lane / laneCount) * 100}%;width:${100 / laneCount}%">
         <strong>${escapeHtml(activity.title)}</strong>
         <span>${escapeHtml(activity.startsAt)}–${escapeHtml(activity.endsAt)} · ${escapeHtml(activity.category)}</span>
         ${activity.location ? `<small>${escapeHtml(activity.location)}</small>` : ""}
         ${activity.coaches.length ? `<small>${activity.coaches.map((coach) => `${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}`).join(", ")}</small>` : ""}
         <div class="actions"><button class="button edit-activity" data-id="${activity.id}">Bearbeiten</button>
+          <button class="button copy-activity" data-id="${activity.id}">Kopieren</button>
           <button class="button danger delete-activity" data-id="${activity.id}">Löschen</button></div>
       </article>`).join("");
     return `<section class="school-plan-day-grid" aria-label="Plan für ${escapeHtml(dateLabel(day))}">
@@ -2888,13 +2941,15 @@ async function renderCampSchedule(campId, from, editing = null, view = "days") {
       return `<article class="panel schedule-day">
         <div class="schedule-day-heading"><div><h2>${new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`))}</h2><span class="muted">${date(day)}</span></div>
           <button class="button primary new-activity" data-date="${day}">Aktivität +</button></div>
-        ${activities.length ? `<div class="schedule-activities">${activities.map((activity) => `<article class="activity-card">
+        ${activities.length ? `<div class="schedule-activities">${activities.map((activity) => `<article class="activity-card ${scheduleCategoryClass(activity.category)}">
           <div class="activity-time">${escapeHtml(activity.startsAt)}–${escapeHtml(activity.endsAt)}</div>
           <div><span class="pill">${escapeHtml(activity.category)}</span><h3>${escapeHtml(activity.title)}</h3>
             ${activity.location ? `<p class="muted">${escapeHtml(activity.location)}</p>` : ""}
             ${activity.description ? `<p>${escapeHtml(activity.description)}</p>` : ""}
             <p class="muted">${activity.coaches.length ? `Trainer: ${activity.coaches.map((coach) => `${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}`).join(", ")}` : "Keine Trainer zugewiesen"}</p>
-          </div><div class="actions"><button class="button edit-activity" data-id="${activity.id}">Bearbeiten</button><button class="button danger delete-activity" data-id="${activity.id}">Löschen</button></div>
+          </div><div class="actions"><button class="button edit-activity" data-id="${activity.id}">Bearbeiten</button>
+            <button class="button copy-activity" data-id="${activity.id}">Kopieren</button>
+            <button class="button danger delete-activity" data-id="${activity.id}">Löschen</button></div>
         </article>`).join("")}</div>` : `<p class="empty compact-empty">Keine geplanten Aktivitäten.</p>`}
         <details class="attendance-details"><summary>Anwesende Trainer verwalten (${assigned.size})</summary>
           <form class="attendance-form" data-date="${day}">
@@ -2932,6 +2987,15 @@ async function renderCampSchedule(campId, from, editing = null, view = "days") {
     const activity = result.activities.find((item) => item.id === button.dataset.id);
     if (activity) renderScheduleActivityForm(camp, from, activity.date, activity, result.coaches, view);
   }));
+  document.querySelectorAll(".copy-activity").forEach((button) => button.addEventListener("click", () => {
+    const activity = result.activities.find((item) => item.id === button.dataset.id);
+    if (!activity) return;
+    const nextDate = new Date(`${activity.date}T00:00:00Z`);
+    nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+    const copiedDate = nextDate.toISOString().slice(0, 10);
+    const targetDate = copiedDate <= camp.endsOn ? copiedDate : activity.date;
+    renderScheduleActivityForm(camp, from, targetDate, activity, result.coaches, view, true);
+  }));
   document.querySelectorAll(".delete-activity").forEach((button) => button.addEventListener("click", async () => {
     if (!await confirmDialog("Aktivität wirklich löschen?")) return;
     try {
@@ -2954,24 +3018,24 @@ async function renderCampSchedule(campId, from, editing = null, view = "days") {
   if (editing) renderScheduleActivityForm(camp, from, editing.date, editing, result.coaches, view);
 }
 
-function renderScheduleActivityForm(camp, from, activityDate, activity = null, coaches = [], view = "days") {
+function renderScheduleActivityForm(camp, from, activityDate, activity = null, coaches = [], view = "days", copying = false) {
   const region = document.querySelector("#schedule-form-region");
   const checked = new Set((activity?.coaches ?? []).map((coach) => coach.id));
   region.innerHTML = `
-    <section class="panel schedule-editor"><div class="page-heading"><div><h2>${activity ? "Aktivität bearbeiten" : "Aktivität planen"}</h2><p class="muted">Zeitfenster im 15-Minuten-Raster (${camp.dailyStart}–${camp.dailyEnd}).</p></div>
+    <section class="panel schedule-editor"><div class="page-heading"><div><h2>${copying ? "Aktivität kopieren" : activity ? "Aktivität bearbeiten" : "Aktivität planen"}</h2><p class="muted">Zeitfenster im 15-Minuten-Raster (${camp.dailyStart}–${camp.dailyEnd}), Uhrzeiten im 24-Stunden-Format.</p></div>
       <button class="button" type="button" id="close-schedule-form">Schließen</button></div>
       <form id="schedule-activity-form"><div class="form-grid">
-        <div class="field"><label for="activity-date">Tag</label><input id="activity-date" name="date" type="date" min="${camp.startsOn}" max="${camp.endsOn}" required value="${activity?.date ?? activityDate}"></div>
+        <div class="field"><label for="activity-date">Tag</label><input id="activity-date" name="date" type="date" min="${camp.startsOn}" max="${camp.endsOn}" required value="${copying ? activityDate : activity?.date ?? activityDate}"></div>
         <div class="field"><label for="activity-category">Kategorie</label><select id="activity-category" name="category">${scheduleCategories.map((category) => `<option value="${category}" ${activity?.category === category ? "selected" : ""}>${category}</option>`).join("")}</select></div>
         <div class="field full"><label for="activity-title">Titel</label><input id="activity-title" name="title" maxlength="120" required value="${escapeHtml(activity?.title ?? "")}"></div>
-        <div class="field"><label for="activity-start">Beginn</label><input id="activity-start" name="startsAt" type="time" step="900" min="${camp.dailyStart}" max="${camp.dailyEnd}" required value="${activity?.startsAt ?? camp.dailyStart}"></div>
-        <div class="field"><label for="activity-end">Ende</label><input id="activity-end" name="endsAt" type="time" step="900" min="${camp.dailyStart}" max="${camp.dailyEnd}" required value="${activity?.endsAt ?? camp.dailyEnd}"></div>
+        <div class="field"><label for="activity-start">Beginn (24 Std.)</label>${timeInput("activity-start", "startsAt", activity?.startsAt ?? camp.dailyStart, { min: camp.dailyStart, max: camp.dailyEnd, quarters: true })}</div>
+        <div class="field"><label for="activity-end">Ende (24 Std.)</label>${timeInput("activity-end", "endsAt", activity?.endsAt ?? camp.dailyEnd, { min: camp.dailyStart, max: camp.dailyEnd, quarters: true })}</div>
         <div class="field"><label for="activity-location">Ort</label><input id="activity-location" name="location" maxlength="160" value="${escapeHtml(activity?.location ?? "")}"></div>
         <div class="field full"><label for="activity-description">Beschreibung</label><textarea id="activity-description" name="description" maxlength="2000">${escapeHtml(activity?.description ?? "")}</textarea></div>
         <div class="field full"><span class="field-label">Trainer/Betreuer</span>
           ${coaches.length ? `<div class="coach-checklist">${coaches.map((coach) => `<label class="check-field"><input type="checkbox" name="coachIds" value="${coach.id}" ${checked.has(coach.id) ? "checked" : ""}>${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}</label>`).join("")}</div>` : `<p class="muted">Es sind keine Trainerprofile angelegt. Trainer können im Teilnehmer-Pool gekennzeichnet werden.</p>`}
         </div>
-      </div><div class="form-actions"><button class="button primary" type="submit">${activity ? "Änderungen speichern" : "Aktivität speichern"}</button></div></form>
+      </div><div class="form-actions"><button class="button primary" type="submit">${copying ? "Kopie speichern" : activity ? "Änderungen speichern" : "Aktivität speichern"}</button></div></form>
     </section>`;
   const closeForm = () => renderCampSchedule(camp.id, from, null, view);
   document.querySelector("#close-schedule-form").addEventListener("click", closeForm);
@@ -2989,13 +3053,13 @@ function renderScheduleActivityForm(camp, from, activityDate, activity = null, c
       coachIds: form.getAll("coachIds")
     };
     try {
-      await api(activity
+      await api(activity && !copying
         ? `/api/camps/${camp.id}/activities/${activity.id}`
         : `/api/camps/${camp.id}/activities`, {
-        method: activity ? "PUT" : "POST",
+        method: activity && !copying ? "PUT" : "POST",
         body: JSON.stringify(body)
       });
-      showNotice(activity ? "Aktivität aktualisiert." : "Aktivität geplant.");
+      showNotice(copying ? "Aktivität kopiert." : activity ? "Aktivität aktualisiert." : "Aktivität geplant.");
       await renderCampSchedule(camp.id, from, null, view);
     } catch (error) { showNotice(error.message, true); }
   });
@@ -3419,7 +3483,7 @@ async function renderCampTournaments(campId, tournamentId = null) {
         <div class="field world-cup-setting" hidden><label for="tournament-group-size">Teams pro Gruppe (max.)</label><input id="tournament-group-size" name="groupSize" type="number" min="2" max="16" value="4"></div>
         <div class="field world-cup-setting" hidden><label for="tournament-qualifiers">Qualifizierte je Gruppe</label><input id="tournament-qualifiers" name="qualifiersPerGroup" type="number" min="1" max="16" value="2"></div>
         <div class="field"><label for="tournament-start-date">Turniertag</label><input id="tournament-start-date" name="startDate" type="date" value="${escapeHtml(camp.startsOn)}" required></div>
-        <div class="field"><label for="tournament-start-time">Startzeit</label><input id="tournament-start-time" name="startTime" type="time" value="09:00" required></div>
+        <div class="field"><label for="tournament-start-time">Startzeit (24 Std.)</label>${timeInput("tournament-start-time", "startTime", "09:00")}</div>
         <div class="field"><label for="tournament-match-duration">Minuten je Partie</label><input id="tournament-match-duration" name="matchDurationMinutes" type="number" min="1" max="300" value="15" required></div>
         <div class="field"><label for="tournament-break">Wechsel-/Pufferzeit je Feld</label><input id="tournament-break" name="breakMinutes" type="number" min="0" max="240" value="5" required></div>
       </div><div class="form-actions"><button class="button primary" type="submit">Turnier erstellen</button></div></form>
@@ -3967,8 +4031,12 @@ function renderCampForm(camp = null) {
           <div class="field"><label for="endsOn">Ende</label><input id="endsOn" name="endsOn" type="date" required value="${value("endsOn")}"></div>
           <div class="field"><label for="memberFee">Gebühr Mitglied (€)</label><input id="memberFee" name="memberFee" type="number" min="0" max="99999.99" step="0.01" required value="${value("memberFee", "0")}"></div>
           <div class="field"><label for="nonMemberFee">Gebühr Nichtmitglied (€)</label><input id="nonMemberFee" name="nonMemberFee" type="number" min="0" max="99999.99" step="0.01" required value="${value("nonMemberFee", "0")}"></div>
-          <div class="field"><label for="dailyStart">Täglicher Beginn</label><input id="dailyStart" name="dailyStart" type="time" step="900" required value="${value("dailyStart", "08:00")}"></div>
-          <div class="field"><label for="dailyEnd">Tägliches Ende</label><input id="dailyEnd" name="dailyEnd" type="time" step="900" required value="${value("dailyEnd", "17:00")}"></div>
+          <div class="field"><label for="dailyStart">Täglicher Beginn (24 Std.)</label>${timeInput("dailyStart", "dailyStart", camp?.dailyStart ?? "08:00", { quarters: true })}</div>
+          <div class="field"><label for="dailyEnd">Tägliches Ende (24 Std.)</label>${timeInput("dailyEnd", "dailyEnd", camp?.dailyEnd ?? "17:00", { quarters: true })}</div>
+          <div class="field"><label for="maxParticipants">Teilnehmerkontingent (optional)</label>
+            <input id="maxParticipants" name="maxParticipants" type="number" min="1" max="10000" step="1"
+              placeholder="Unbegrenzt" value="${value("maxParticipants")}"></div>
+          <p class="muted field full">Gezählt werden aktive Anmeldungen. Offene Anfragen belegen keinen Platz; bei Erreichen des Kontingents sind keine weiteren Freigaben oder manuellen Anmeldungen möglich.</p>
           <div class="field full"><label for="description">Beschreibung</label><textarea id="description" name="description" maxlength="5000">${value("description")}</textarea></div>
           <label class="check-field field full"><input type="checkbox" name="isPublic" ${camp?.isPublic ? "checked" : ""}> Camp auf der öffentlichen Startseite anzeigen</label>
           <label class="check-field field full"><input type="checkbox" name="registrationOpen" ${camp?.registrationOpen ? "checked" : ""}> Online-Anfragen annehmen (setzt öffentliche Freigabe voraus)</label>
@@ -4002,6 +4070,7 @@ function renderCampForm(camp = null) {
     const body = Object.fromEntries(form.entries());
     body.memberFee = Number(body.memberFee);
     body.nonMemberFee = Number(body.nonMemberFee);
+    body.maxParticipants = body.maxParticipants === "" ? null : Number(body.maxParticipants);
     body.isPublic = form.has("isPublic");
     body.registrationOpen = form.has("registrationOpen");
     body.bankTransferEnabled = form.has("bankTransferEnabled");

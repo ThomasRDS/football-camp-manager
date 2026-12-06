@@ -51,6 +51,7 @@ interface CampRecord {
   non_member_fee_cents: number;
   daily_start: string;
   daily_end: string;
+  max_participants: number | null;
   logo_file_id: string | null;
   is_public: number;
   registration_open: number;
@@ -235,6 +236,7 @@ const campInput = z.object({
   nonMemberFee: z.number().finite().min(0).max(99999.99),
   dailyStart: z.string().regex(timePattern),
   dailyEnd: z.string().regex(timePattern),
+  maxParticipants: z.number().int().min(1).max(10000).nullable().default(null),
   isPublic: z.boolean().default(false),
   registrationOpen: z.boolean().default(false),
   bankTransferEnabled: z.boolean().default(false),
@@ -1152,11 +1154,16 @@ export function createApplication(options: AppOptions): express.Express {
   app.get("/api/public/registration-camps", (_request, response) => {
     const available = Boolean(registrationMailer);
     const today = germanCalendarDate();
-    const camps = available ? db.prepare(`SELECT id, title, location,
-      starts_on AS startsOn, ends_on AS endsOn,
-      member_fee_cents / 100.0 AS memberFee, non_member_fee_cents / 100.0 AS nonMemberFee
-      FROM camps WHERE is_public = 1 AND registration_open = 1 AND ends_on >= ?
+    const camps = available ? db.prepare(`SELECT c.id, c.title, c.location,
+      c.starts_on AS startsOn, c.ends_on AS endsOn,
+      c.member_fee_cents / 100.0 AS memberFee, c.non_member_fee_cents / 100.0 AS nonMemberFee,
+      CASE WHEN c.max_participants IS NULL THEN NULL ELSE c.max_participants -
+        (SELECT COUNT(*) FROM registrations r WHERE r.camp_id = c.id AND r.status = 'registered') END
+        AS spotsRemaining
+      FROM camps c WHERE c.is_public = 1 AND c.registration_open = 1 AND c.ends_on >= ?
         AND (bank_transfer_enabled = 1 OR payment_link_url <> '' OR cash_payment = 1)
+        AND (c.max_participants IS NULL OR c.max_participants >
+          (SELECT COUNT(*) FROM registrations r WHERE r.camp_id = c.id AND r.status = 'registered'))
       ORDER BY starts_on, title`).all(today) : [];
     response.set("Cache-Control", "no-store").json({ available, camps });
   });
@@ -1988,14 +1995,19 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     const camp = db.prepare(`SELECT id, title, location, starts_on AS startsOn, ends_on AS endsOn,
-        logo_file_id AS logoFileId
+        logo_file_id AS logoFileId, max_participants AS maxParticipants
       FROM camps WHERE id = ? AND is_public = 1 AND registration_open = 1 AND ends_on >= ?
         AND (bank_transfer_enabled = 1 OR payment_link_url <> '' OR cash_payment = 1)`)
       .get(parsed.data.campId, germanCalendarDate()) as {
-        id: string; title: string; location: string; startsOn: string; endsOn: string; logoFileId: string | null;
+        id: string; title: string; location: string; startsOn: string; endsOn: string;
+        logoFileId: string | null; maxParticipants: number | null;
       } | undefined;
     if (!camp) {
       response.status(404).json({ error: "Dieses Camp nimmt derzeit keine Anmeldungen über das Portal an." });
+      return;
+    }
+    if (!campHasCapacity(db, camp.id, camp.maxParticipants)) {
+      response.status(409).json({ error: "Dieses Camp ist inzwischen ausgebucht. Bitte wähle ein anderes Camp." });
       return;
     }
     const duplicate = db.prepare(`SELECT id FROM registration_requests
@@ -2134,6 +2146,11 @@ export function createApplication(options: AppOptions): express.Express {
       : undefined;
     const decide = db.transaction(() => {
       if (parsed.data.decision === "approve") {
+        const capacity = db.prepare("SELECT max_participants AS maxParticipants FROM camps WHERE id = ?")
+          .get(registrationRequest.camp_id) as { maxParticipants: number | null };
+        if (!campHasCapacity(db, registrationRequest.camp_id, capacity.maxParticipants)) {
+          throw new RegistrationDecisionError(409, "Das Camp hat sein Teilnehmerkontingent erreicht. Die Anfrage wurde nicht freigegeben.");
+        }
         if (parsed.data.participantId) {
           const participant = db.prepare(`SELECT id, first_name AS firstName, last_name AS lastName,
             birth_date AS birthDate, is_member AS isMember FROM participants WHERE id = ?`)
@@ -3318,8 +3335,11 @@ export function createApplication(options: AppOptions): express.Express {
     }
     const participant = db.prepare("SELECT id, is_member FROM participants WHERE id = ?")
       .get(parsed.data.participantId) as { id: string; is_member: number } | undefined;
-    const camp = db.prepare("SELECT title, member_fee_cents, non_member_fee_cents FROM camps WHERE id = ?")
-      .get(campId) as { title: string; member_fee_cents: number; non_member_fee_cents: number } | undefined;
+    const camp = db.prepare(`SELECT title, member_fee_cents, non_member_fee_cents,
+      max_participants AS maxParticipants FROM camps WHERE id = ?`)
+      .get(campId) as {
+        title: string; member_fee_cents: number; non_member_fee_cents: number; maxParticipants: number | null;
+      } | undefined;
     if (!participant || !camp) {
       response.status(404).json({ error: !camp ? "Camp nicht gefunden." : "Teilnehmerprofil nicht gefunden." });
       return;
@@ -3328,12 +3348,21 @@ export function createApplication(options: AppOptions): express.Express {
     const id = randomUUID();
     const registeredAt = new Date().toISOString();
     try {
-      db.prepare(`INSERT INTO registrations
-        (id, participant_id, camp_id, registered_at, is_member_at_registration, fee_cents)
-        VALUES (?, ?, ?, ?, ?, ?)`)
-        .run(id, participant.id, campId, registeredAt, Number(isMember),
-          isMember ? camp.member_fee_cents : camp.non_member_fee_cents);
+      db.transaction(() => {
+        if (!campHasCapacity(db, campId, camp.maxParticipants)) {
+          throw new RegistrationDecisionError(409, "Das Camp hat sein Teilnehmerkontingent erreicht.");
+        }
+        db.prepare(`INSERT INTO registrations
+          (id, participant_id, camp_id, registered_at, is_member_at_registration, fee_cents)
+          VALUES (?, ?, ?, ?, ?, ?)`)
+          .run(id, participant.id, campId, registeredAt, Number(isMember),
+            isMember ? camp.member_fee_cents : camp.non_member_fee_cents);
+      })();
     } catch (error) {
+      if (error instanceof RegistrationDecisionError) {
+        response.status(error.status).json({ error: error.message });
+        return;
+      }
       if (error instanceof Error && error.message.includes("UNIQUE constraint failed: registrations.participant_id, registrations.camp_id")) {
         response.status(409).json({ error: "Diese Person ist bereits zu diesem Camp angemeldet." });
         return;
@@ -4838,13 +4867,13 @@ export function createApplication(options: AppOptions): express.Express {
     const id = randomUUID();
     db.prepare(`
       INSERT INTO camps (id, title, location, starts_on, ends_on, description, member_fee_cents,
-        non_member_fee_cents, daily_start, daily_end, is_public, registration_open,
+        non_member_fee_cents, daily_start, daily_end, max_participants, is_public, registration_open,
         bank_transfer_enabled, payment_recipient, payment_iban, payment_bic, payment_reference,
         payment_link_label, payment_link_url, cash_payment)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, input.title, input.location, input.startsOn, input.endsOn, input.description,
       Math.round(input.memberFee * 100), Math.round(input.nonMemberFee * 100),
-      input.dailyStart, input.dailyEnd, Number(input.isPublic), Number(input.registrationOpen),
+      input.dailyStart, input.dailyEnd, input.maxParticipants, Number(input.isPublic), Number(input.registrationOpen),
       Number(input.bankTransferEnabled), input.paymentRecipient, input.paymentIban, input.paymentBic,
       input.paymentReference, input.paymentLinkLabel, input.paymentLinkUrl, Number(input.cashPayment));
     response.status(201).json({ camp: getCamp(db, id) });
@@ -4861,12 +4890,12 @@ export function createApplication(options: AppOptions): express.Express {
     const result = db.prepare(`
       UPDATE camps SET title = ?, location = ?, starts_on = ?, ends_on = ?, description = ?,
         member_fee_cents = ?, non_member_fee_cents = ?, daily_start = ?, daily_end = ?,
-        is_public = ?, registration_open = ?, bank_transfer_enabled = ?, payment_recipient = ?,
+        max_participants = ?, is_public = ?, registration_open = ?, bank_transfer_enabled = ?, payment_recipient = ?,
         payment_iban = ?, payment_bic = ?, payment_reference = ?, payment_link_label = ?,
         payment_link_url = ?, cash_payment = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
     `).run(input.title, input.location, input.startsOn, input.endsOn, input.description,
       Math.round(input.memberFee * 100), Math.round(input.nonMemberFee * 100),
-      input.dailyStart, input.dailyEnd, Number(input.isPublic), Number(input.registrationOpen),
+      input.dailyStart, input.dailyEnd, input.maxParticipants, Number(input.isPublic), Number(input.registrationOpen),
       Number(input.bankTransferEnabled), input.paymentRecipient, input.paymentIban, input.paymentBic,
       input.paymentReference, input.paymentLinkLabel, input.paymentLinkUrl, Number(input.cashPayment), campId);
     if (result.changes === 0) {
@@ -5063,6 +5092,13 @@ function listCamps(db: Database.Database) {
 function getCamp(db: Database.Database, id: string) {
   const camp = db.prepare("SELECT * FROM camps WHERE id = ?").get(id) as CampRecord | undefined;
   return camp ? toCampDto(camp) : undefined;
+}
+
+function campHasCapacity(db: Database.Database, campId: string, maximum: number | null): boolean {
+  if (maximum === null) return true;
+  const { count } = db.prepare(`SELECT COUNT(*) AS count FROM registrations
+    WHERE camp_id = ? AND status = 'registered'`).get(campId) as { count: number };
+  return count < maximum;
 }
 
 function routeId(request: Request, key: string): string {
@@ -7133,6 +7169,7 @@ function toCampDto(camp: CampRecord) {
     nonMemberFee: camp.non_member_fee_cents / 100,
     dailyStart: camp.daily_start,
     dailyEnd: camp.daily_end,
+    maxParticipants: camp.max_participants,
     isPublic: camp.is_public === 1,
     registrationOpen: camp.registration_open === 1,
     bankTransferEnabled: camp.bank_transfer_enabled === 1,

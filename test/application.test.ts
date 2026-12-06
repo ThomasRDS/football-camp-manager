@@ -179,6 +179,93 @@ test("online camps require valid camp-specific payment methods", async () => {
   }).expect(400);
 });
 
+test("camp participant capacity blocks additional manual registrations", async () => {
+  await signIn();
+  const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
+    title: "Begrenztes Camp",
+    location: "Sportplatz",
+    startsOn: "2027-07-12",
+    endsOn: "2027-07-16",
+    memberFee: 70,
+    nonMemberFee: 90,
+    dailyStart: "08:00",
+    dailyEnd: "17:00",
+    maxParticipants: 1
+  }).expect(201);
+  const campId = camp.body.camp.id as string;
+  assert.equal(camp.body.camp.maxParticipants, 1);
+  const participantIds = [randomUUID(), randomUUID()];
+  for (const [index, participantId] of participantIds.entries()) {
+    db.prepare(`INSERT INTO participants (id, first_name, last_name, birth_date, is_member)
+      VALUES (?, ?, ?, ?, 0)`).run(participantId, `Kind${index}`, "Beispiel", "2016-04-03");
+  }
+  await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
+    .send({ participantId: participantIds[0] }).expect(201);
+  await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
+    .send({ participantId: participantIds[1] }).expect(409);
+  const expanded = await agent.put(`/api/camps/${campId}`).set("X-CSRF-Token", token)
+    .send({ ...camp.body.camp, maxParticipants: 2 }).expect(200);
+  assert.equal(expanded.body.camp.maxParticipants, 2);
+  await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
+    .send({ participantId: participantIds[1] }).expect(201);
+  await agent.put(`/api/camps/${campId}`).set("X-CSRF-Token", token)
+    .send({ ...expanded.body.camp, maxParticipants: 1 }).expect(200);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM registrations WHERE camp_id = ? AND status = 'registered'")
+    .get(campId) as { count: number }).count, 2);
+});
+
+test("public camp capacity hides full camps and blocks requests and approvals", async () => {
+  await signIn();
+  const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
+    title: "Online-Camp mit Kontingent",
+    location: "Sportplatz",
+    startsOn: "2027-07-12",
+    endsOn: "2027-07-16",
+    memberFee: 70,
+    nonMemberFee: 90,
+    dailyStart: "08:00",
+    dailyEnd: "17:00",
+    isPublic: true,
+    registrationOpen: true,
+    cashPayment: true,
+    maxParticipants: 1
+  }).expect(201);
+  const campId = camp.body.camp.id as string;
+  const form = {
+    campId,
+    childFirstName: "Offene",
+    childLastName: "Anfrage",
+    childBirthDate: "2016-04-03",
+    guardianName: "Erika Beispiel",
+    guardianEmail: "offen@example.test",
+    guardianPhone: "0123 456789",
+    address: "Musterweg 1",
+    shirtSize: "140",
+    position: "Torwart",
+    isMember: false,
+    emailConsent: true
+  };
+  await request(app).get("/api/public/registration-camps").expect(200)
+    .then((response) => assert.equal(response.body.camps[0].spotsRemaining, 1));
+  await request(app).post("/api/public/registration-requests").send(form).expect(201);
+  const requestId = (db.prepare("SELECT id FROM registration_requests WHERE guardian_email = ?")
+    .get(form.guardianEmail) as { id: string }).id;
+  const participantId = randomUUID();
+  db.prepare(`INSERT INTO participants (id, first_name, last_name, birth_date, is_member)
+    VALUES (?, 'Schon', 'Angemeldet', '2015-01-01', 0)`).run(participantId);
+  db.prepare(`INSERT INTO registrations
+    (id, participant_id, camp_id, registered_at, is_member_at_registration, fee_cents)
+    VALUES (?, ?, ?, ?, 0, 9000)`)
+    .run(randomUUID(), participantId, campId, new Date().toISOString());
+  await agent.post(`/api/registration-requests/${requestId}/decision`).set("X-CSRF-Token", token)
+    .send({ decision: "approve", participantId: null, preferredFoot: "", favoriteClub: "", isMember: false })
+    .expect(409);
+  await request(app).post("/api/public/registration-requests")
+    .send({ ...form, childFirstName: "Weiteres", guardianEmail: "weiteres@example.test" }).expect(409);
+  assert.equal((await request(app).get("/api/public/registration-camps").expect(200)).body.camps.length, 0);
+  assert.equal((db.prepare("SELECT status FROM registration_requests WHERE id = ?").get(requestId) as { status: string }).status, "pending");
+});
+
 test("public camp registration is reviewed, links matching profiles, and preserves request data", async () => {
   await signIn();
   await agent.put("/api/admin/email-templates/receipt").set("X-CSRF-Token", token).send({
@@ -208,16 +295,20 @@ test("public camp registration is reviewed, links matching profiles, and preserv
     paymentReference: "Camp 2027 – Name des Kindes",
     paymentLinkLabel: "PayPal",
     paymentLinkUrl: "https://paypal.example.test/camp",
-    cashPayment: true
+    cashPayment: true,
+    maxParticipants: 2
   }).expect(201);
   const campId = camp.body.camp.id as string;
   assert.equal(camp.body.camp.paymentRecipient, "Sportverein Beispiel");
   assert.equal(camp.body.camp.cashPayment, true);
+  assert.equal(camp.body.camp.maxParticipants, 2);
   const pngLogo = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   await agent.post(`/api/camps/${campId}/logo`).set("X-CSRF-Token", token)
     .attach("logo", pngLogo, { filename: "camp.png", contentType: "image/png" }).expect(200);
-  assert.equal((await request(app).get("/api/public/registration-camps").expect(200)).body.available, true);
-  assert.equal((await request(app).get("/api/public/registration-camps").expect(200)).body.camps[0].id, campId);
+  const registrationCamps = await request(app).get("/api/public/registration-camps").expect(200);
+  assert.equal(registrationCamps.body.available, true);
+  assert.equal(registrationCamps.body.camps[0].id, campId);
+  assert.equal(registrationCamps.body.camps[0].spotsRemaining, 2);
 
   const participantId = randomUUID();
   db.prepare(`INSERT INTO participants
@@ -319,6 +410,8 @@ test("public camp registration is reviewed, links matching profiles, and preserv
   assert.match(sentRegistrationEmails[1].html ?? "", /Teilnahmebeitrag/);
   assert.equal(sentRegistrationEmails[1].attachments?.[0].cid, "camp-logo");
   assert.equal((await agent.get("/api/dashboard").expect(200)).body.pendingRegistrationRequestCount, 0);
+  assert.equal((await request(app).get("/api/public/registration-camps").expect(200))
+    .body.camps[0].spotsRemaining, 1);
 
   const newProfileRequest = await publicAgent.post("/api/public/registration-requests")
     .send({
@@ -342,6 +435,7 @@ test("public camp registration is reviewed, links matching profiles, and preserv
   assert.deepEqual(createdParticipant, { isMember: 0, preferredFoot: "rechts", favoriteClub: "FC Neu" });
   assert.equal((db.prepare("SELECT fee_cents FROM registrations WHERE id = ?")
     .get(newProfileDecision.body.registrationId) as { fee_cents: number }).fee_cents, 9000);
+  assert.equal((await request(app).get("/api/public/registration-camps").expect(200)).body.camps.length, 0);
 });
 
 test("registration email failures are retained and can be retried", async () => {

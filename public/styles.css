@@ -91,6 +91,7 @@ textarea { min-height: 90px; resize: vertical; }
 .public-registration { margin-top: 3.25rem; }
 .public-registration-toggle { margin-top: .25rem; }
 #public-registration-content { margin-top: 1.25rem; scroll-margin-top: 1rem; }
+.registration-section-heading { margin: .55rem 0 0; padding-bottom: .35rem; border-bottom: 1px solid var(--border); color: var(--green-dark); font-size: 1rem; }
 .newsletter-compose, .email-template-panel { margin-top: 1rem; }
 .newsletter-compose .full { grid-column: 1 / -1; }
 .newsletter-preview { margin-top: 1rem; padding: .8rem; border: 1px solid var(--border); border-radius: .55rem; background: #f7faf8; }
@@ -118,6 +119,19 @@ textarea { min-height: 90px; resize: vertical; }
 .schedule-day-heading .button { padding: .4rem .6rem; }
 .schedule-activities { display: grid; gap: .55rem; margin: .8rem 0; }
 .activity-card { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .55rem; padding: .65rem; border-left: 3px solid var(--green); border-radius: .35rem; background: #f6faf7; }
+.schedule-category-0 { border-left-color: #537ba5 !important; background-color: #f0f5fb !important; }
+.schedule-category-1 { border-left-color: #8062a6 !important; background-color: #f6f2fa !important; }
+.schedule-category-2 { border-left-color: #bd7a28 !important; background-color: #fbf5eb !important; }
+.schedule-category-3 { border-left-color: #42865a !important; background-color: #eff7f0 !important; }
+.schedule-category-4 { border-left-color: #367f92 !important; background-color: #eef7f8 !important; }
+.schedule-category-5 { border-left-color: #6875a7 !important; background-color: #f1f3fa !important; }
+.schedule-category-6 { border-left-color: #aa852d !important; background-color: #faf7ec !important; }
+.schedule-category-7 { border-left-color: #378274 !important; background-color: #eef7f4 !important; }
+.schedule-category-8 { border-left-color: #77827c !important; background-color: #f3f5f3 !important; }
+.schedule-category-9 { border-left-color: #a76b47 !important; background-color: #faf3ef !important; }
+.schedule-category-10 { border-left-color: #55877d !important; background-color: #eff7f4 !important; }
+.schedule-category-11 { border-left-color: #8c6684 !important; background-color: #f7f2f6 !important; }
+.schedule-category-12 { border-left-color: #667d98 !important; background-color: #f1f5f8 !important; }
 .activity-card h3 { margin: .3rem 0; font-size: 1rem; }
 .activity-card p { margin: .2rem 0; }
 .activity-card .actions { grid-column: 1 / -1; }
@@ -488,6 +502,18 @@ body.beamer-mode {
 .beamer-match-table th:nth-child(6) { width: 9%; }
 .beamer-match-table td:nth-child(2),
 .beamer-match-table td:nth-child(4) { white-space: normal; overflow-wrap: anywhere; }
+.beamer-match-table-with-group th:nth-child(2) { width: 15%; }
+.beamer-match-table-with-group th:nth-child(3),
+.beamer-match-table-with-group th:nth-child(5) { width: 25%; }
+.beamer-match-table-with-group th:nth-child(4) { width: 12%; }
+.beamer-match-table-with-group th:nth-child(6),
+.beamer-match-table-with-group th:nth-child(7) { width: 8%; }
+.beamer-match-table-with-group th:nth-child(3),
+.beamer-match-table-with-group th:nth-child(5),
+.beamer-match-table-with-group td:nth-child(3),
+.beamer-match-table-with-group td:nth-child(5) { white-space: normal; overflow-wrap: anywhere; }
+.beamer-match-table-with-group th:nth-child(4),
+.beamer-match-table-with-group td:nth-child(4) { text-align: center; }
 .beamer-table .beamer-score { color: #fff; font-size: 1.2em; font-weight: 850; text-align: center; }
 .beamer-standings-full { width: min(100%, 1500px); margin: auto; }
 .beamer-standings-full .beamer-table td { padding: .6vh .75vw; font-size: 1.05em; }

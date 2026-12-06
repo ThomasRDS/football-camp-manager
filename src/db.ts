@@ -31,6 +31,7 @@ export function initializeDatabase(db: Database.Database): void {
       non_member_fee_cents INTEGER NOT NULL CHECK (non_member_fee_cents >= 0),
       daily_start TEXT NOT NULL DEFAULT '08:00',
       daily_end TEXT NOT NULL DEFAULT '17:00',
+      max_participants INTEGER CHECK (max_participants IS NULL OR max_participants > 0),
       logo_file_id TEXT,
       is_public INTEGER NOT NULL DEFAULT 0 CHECK (is_public IN (0, 1)),
       registration_open INTEGER NOT NULL DEFAULT 0 CHECK (registration_open IN (0, 1)),
@@ -487,6 +488,7 @@ function migrateRegistrationPortal(db: Database.Database): void {
     db.exec("ALTER TABLE camps ADD COLUMN registration_open INTEGER NOT NULL DEFAULT 0 CHECK (registration_open IN (0, 1))");
   }
   const paymentColumns: [string, string][] = [
+    ["max_participants", "INTEGER CHECK (max_participants IS NULL OR max_participants > 0)"],
     ["bank_transfer_enabled", "INTEGER NOT NULL DEFAULT 0 CHECK (bank_transfer_enabled IN (0, 1))"],
     ["payment_recipient", "TEXT NOT NULL DEFAULT ''"],
     ["payment_iban", "TEXT NOT NULL DEFAULT ''"],
