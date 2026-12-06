@@ -1115,6 +1115,29 @@ function beamerMatches(matches, showGroup = false, groupLabel = "Gr.") {
       <td>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "–"}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
+function beamerRoundRobinMatchCards(matches) {
+  return `<div class="beamer-match-cards">${matches.map((match) => `
+    <article class="beamer-match-card">
+      <header class="beamer-match-card-header">
+        <span class="beamer-match-number">Spiel ${match.number}</span>
+        <span class="beamer-match-phase">${escapeHtml(match.groupName)}</span>
+      </header>
+      <div class="beamer-match-card-body">
+        <div class="beamer-match-team beamer-match-home">${escapeHtml(match.homeTeam)}</div>
+        <div class="beamer-match-card-score">
+          <strong>${match.homeScore === null ? "–" : match.homeScore}</strong>
+          <span>:</span>
+          <strong>${match.awayScore === null ? "–" : match.awayScore}</strong>
+        </div>
+        <div class="beamer-match-team beamer-match-away">${escapeHtml(match.awayTeam)}</div>
+      </div>
+      <footer class="beamer-match-card-footer">
+        <span>Feld ${match.court}</span>
+        <time>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "Uhrzeit offen"}</time>
+      </footer>
+    </article>`).join("")}</div>`;
+}
+
 function beamerByes(byes) {
   return byes.length ? `<div class="beamer-byes"><h3>Freilos · direkt weiter</h3>
     ${byes.map((bye) => `<span class="beamer-bye">${escapeHtml(bye.name)}</span>`).join("")}</div>` : "";
@@ -1138,7 +1161,8 @@ function buildBeamerSlides(tournament, publicView) {
       matchdays.set(match.round, dayMatches);
     }
     const allMatches = [...matchdays].sort(([left], [right]) => left - right);
-    const matchCapacity = Math.max(4, Math.floor(rowsPerSlide * .7));
+    const matchCapacity = Math.max(2,
+      Math.floor((window.innerHeight - 180) / 190) * Math.max(1, Math.floor(window.innerWidth / 620)));
     const pages = [];
     let page = [];
     let pageMatchCount = 0;
@@ -1167,9 +1191,10 @@ function buildBeamerSlides(tournament, publicView) {
       slides.push({
         title,
         content: `<div class="beamer-columns beamer-league-layout">
-          <section class="beamer-standings"><h3>${tournament.complete ? "Abschlusstabelle" : "Aktuelle Ligatabelle"}</h3>${beamerStandingTable(tournament.standings, true)}</section>
-          <section class="beamer-fixtures"><h3>Spiele</h3>${beamerMatches(pageDays.flatMap((day) =>
-            day.matches.map((match) => ({ ...match, groupName: `Spieltag ${day.matchday}` }))), true, "Spieltag")}</section>
+          <section class="beamer-fixtures"><h3>Spiele auf einen Blick</h3>${beamerRoundRobinMatchCards(pageDays.flatMap((day) =>
+            day.matches.map((match) => ({ ...match, groupName: `Spieltag ${day.matchday}` }))))}</section>
+          <aside class="beamer-standings"><h3>${tournament.complete ? "Abschlusstabelle" : "Aktuelle Ligatabelle"}</h3>
+            ${beamerStandingTable(tournament.standings, true)}</aside>
         </div>`
       });
     }
@@ -1322,23 +1347,36 @@ async function renderBeamer() {
   const draw = () => {
     const slide = slides[slideIndex];
     if (!slide || !tournament) return;
-    appRoot.innerHTML = `<main class="beamer-screen${publicView ? " beamer-screen-public" : ""}">
+    const publicToken = tournament.publicToken && (publicView || tournament.isPublic)
+      ? tournament.publicToken : null;
+    appRoot.innerHTML = `<main class="beamer-screen${publicToken ? " beamer-screen-has-qr" : ""}">
       <header class="beamer-header">
-        <div class="beamer-brand">${tournament.logoUrl ? `<img src="${escapeHtml(tournament.logoUrl)}" alt="">` : ""}
-          <div>${tournament.organizerName ? `<p>${escapeHtml(tournament.organizerName)}</p>` : ""}
-            <h1>${escapeHtml(tournament.name)}</h1></div></div>
-        <div class="beamer-meta"><span>${tournamentSystemName(tournament.system)}</span>
-          <span>${date(tournament.startDate)} · ${escapeHtml(tournament.startTime)}</span>
-          <span id="beamer-clock"></span></div>
+        <div class="beamer-brand">
+          <img class="beamer-app-logo" src="/TeamCamp_logo.png" alt="TeamCamp">
+          ${tournament.logoUrl ? `<img class="beamer-tournament-logo" src="${escapeHtml(tournament.logoUrl)}" alt="">` : ""}
+          <div class="beamer-title">
+            ${tournament.organizerName ? `<p>${escapeHtml(tournament.organizerName)}</p>` : ""}
+            <h1>${escapeHtml(tournament.name)}</h1>
+          </div>
+        </div>
+        <div class="beamer-meta">
+          <span class="beamer-meta-chip">${tournamentSystemName(tournament.system)}</span>
+          <span class="beamer-meta-event">${date(tournament.startDate)} · ${escapeHtml(tournament.startTime)}${tournament.location ? ` · ${escapeHtml(tournament.location)}` : ""}</span>
+          <time id="beamer-clock"></time>
+        </div>
       </header>
       <section class="beamer-slide"><div class="beamer-slide-heading"><h2>${escapeHtml(slide.title)}</h2>
         ${tournament.winner ? `<span class="beamer-winner">Sieger: ${escapeHtml(tournament.winner)}</span>` : ""}</div>
         ${slide.content}</section>
-      <footer class="beamer-footer"><span>${slideIndex + 1} / ${slides.length}</span>
+      <footer class="beamer-footer"><span class="beamer-slide-count">Ansicht ${slideIndex + 1} von ${slides.length}</span>
         <div class="beamer-controls"><button class="button beamer-button" type="button" id="beamer-prev" aria-label="Vorherige Ansicht">‹</button>
           <button class="button beamer-button" type="button" id="beamer-next" aria-label="Nächste Ansicht">›</button>
           <button class="button beamer-button" type="button" id="beamer-fullscreen">Vollbild</button></div>
-        ${publicView ? `<img class="beamer-qr" src="/api/public/tournaments/${encodeURIComponent(token)}/qr.svg" alt="QR-Code zum öffentlichen Turnier">` : "<span>Interne Anzeige</span>"}</footer>
+        ${publicToken
+          ? `<a class="beamer-qr-link" href="/turnier/${encodeURIComponent(publicToken)}" target="_blank" rel="noopener noreferrer">
+              <img class="beamer-qr" src="/api/public/tournaments/${encodeURIComponent(publicToken)}/qr.svg" alt="">
+              <span><strong>Spielplan scannen</strong><small>Ergebnisse am Handy</small></span></a>`
+          : `<span class="beamer-status">Interne Anzeige</span>`}</footer>
     </main>`;
     document.querySelector("#beamer-prev").addEventListener("click", () => { slideIndex = (slideIndex - 1 + slides.length) % slides.length; draw(); });
     document.querySelector("#beamer-next").addEventListener("click", () => { slideIndex = (slideIndex + 1) % slides.length; draw(); });
