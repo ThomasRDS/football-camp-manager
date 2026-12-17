@@ -1,11 +1,13 @@
-const appRoot = document.querySelector("#app");
-const nav = document.querySelector("#nav");
-const notice = document.querySelector("#notice");
-let csrfToken = "";
-let currentUser = null;
-let camps = [];
-let activeCampId = null;
-let gallerySlideshowTimer = null;
+import { appRoot, nav, notice, state } from "./js/state.js";
+import { api, showNotice } from "./js/api.js";
+import { escapeHtml, money, date, dateTime, localDateValue, timeInput } from "./js/utils.js";
+import { showAppDialog, confirmDialog, promptDialog, openEditDialog } from "./js/dialogs.js";
+
+let csrfToken = state.csrfToken;
+let currentUser = state.currentUser;
+let camps = state.camps;
+let activeCampId = state.activeCampId;
+let gallerySlideshowTimer = state.gallerySlideshowTimer;
 
 function navigateAppRoute(route, replace = false) {
   const hash = `#${route}`;
@@ -65,48 +67,6 @@ async function restoreAppRoute() {
   }
 }
 
-const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
-})[char]);
-const money = (value) => new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(value);
-const germanDateFormatter = new Intl.DateTimeFormat("de-DE", {
-  day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC"
-});
-const germanDateTimeFormatter = new Intl.DateTimeFormat("de-DE", {
-  day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
-  timeZone: "Europe/Berlin"
-});
-const date = (value) => {
-  const [year, month, day] = String(value).slice(0, 10).split("-").map(Number);
-  return year && month && day
-    ? germanDateFormatter.format(new Date(Date.UTC(year, month - 1, day)))
-    : String(value ?? "–");
-};
-const dateTime = (value) => {
-  if (!value) return "–";
-  const normalized = String(value).includes("T") ? String(value) : String(value).replace(" ", "T");
-  const timestamp = /(?:Z|[+-]\d{2}:\d{2})$/i.test(normalized) ? normalized : `${normalized}Z`;
-  const parsed = new Date(timestamp);
-  return Number.isNaN(parsed.getTime()) ? "–" : germanDateTimeFormatter.format(parsed);
-};
-const dateTimeLocal = (value) => {
-  if (!value) return "–";
-  const [day, time = ""] = String(value).split("T");
-  return time ? `${date(day)} · ${time.slice(0, 5)}` : dateTime(value);
-};
-function timeInput(id, name, value, { min, max, quarters = false } = {}) {
-  const minutesPattern = quarters ? "(00|15|30|45)" : "[0-5][0-9]";
-  return `<input id="${id}" name="${name}" type="text" inputmode="text" pattern="([01][0-9]|2[0-3]):${minutesPattern}"
-    maxlength="5" placeholder="HH:MM" title="Uhrzeit im 24-Stunden-Format, z. B. 08:30"
-    autocomplete="off" required value="${escapeHtml(value)}"${min ? ` data-min="${escapeHtml(min)}"` : ""}${max ? ` data-max="${escapeHtml(max)}"` : ""}>`;
-}
-const localDateValue = (value = new Date()) => {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit"
-  }).formatToParts(value);
-  const part = (type) => parts.find((entry) => entry.type === type)?.value ?? "";
-  return `${part("year")}-${part("month")}-${part("day")}`;
-};
 
 function campDayOrStart(camp) {
   const today = localDateValue();
@@ -390,126 +350,6 @@ function renderCurrentLeagueStandings(tournament) {
   </section>`;
 }
 
-async function api(url, options = {}) {
-  const headers = { ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }), ...options.headers };
-  if (options.method && options.method !== "GET" && csrfToken) headers["X-CSRF-Token"] = csrfToken;
-  const response = await fetch(url, { ...options, headers, cache: "no-store" });
-  if (response.status === 204) return null;
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    if (response.status === 404 && !data.error) {
-      throw new Error("Diese Funktion ist im laufenden Server noch nicht geladen. Bitte die App mit „npm start“ neu starten.");
-    }
-    throw new Error(data.error || "Die Anfrage ist fehlgeschlagen.");
-  }
-  return data;
-}
-
-function showNotice(message, error = false) {
-  notice.textContent = message;
-  notice.classList.toggle("error", error);
-  notice.classList.add("show");
-  window.setTimeout(() => notice.classList.remove("show"), 3500);
-}
-
-function showAppDialog({ title, message, confirmLabel = "Bestätigen", cancelLabel = "Abbrechen",
-  danger = false, inputLabel = "", inputValue = "", readOnly = false, copyButton = false }) {
-  return new Promise((resolve) => {
-    const dialog = document.createElement("dialog");
-    dialog.className = "app-dialog";
-    const form = document.createElement("form");
-    form.method = "dialog";
-    const heading = document.createElement("h2");
-    heading.textContent = title;
-    const description = document.createElement("p");
-    description.className = "app-dialog-message";
-    description.textContent = message;
-    form.append(heading, description);
-    let input = null;
-    if (inputLabel) {
-      const label = document.createElement("label");
-      label.className = "field";
-      label.textContent = inputLabel;
-      input = document.createElement("input");
-      input.type = "text";
-      input.value = inputValue;
-      input.readOnly = readOnly;
-      if (readOnly) input.classList.add("app-dialog-password");
-      label.append(input);
-      form.append(label);
-    }
-    const actions = document.createElement("div");
-    actions.className = "app-dialog-actions";
-    if (copyButton && input) {
-      const copy = document.createElement("button");
-      copy.type = "button";
-      copy.className = "button";
-      copy.textContent = "Kopieren";
-      copy.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(input.value);
-          showNotice("In die Zwischenablage kopiert.");
-        } catch (error) {
-          showNotice(`Kopieren nicht möglich: ${error.message}`, true);
-        }
-      });
-      actions.append(copy);
-    }
-    if (cancelLabel) {
-      const cancel = document.createElement("button");
-      cancel.type = "submit";
-      cancel.value = "cancel";
-      cancel.className = "button";
-      cancel.textContent = cancelLabel;
-      actions.append(cancel);
-    }
-    const confirm = document.createElement("button");
-    confirm.type = "submit";
-    confirm.value = "confirm";
-    confirm.className = danger ? "button danger" : "button primary";
-    confirm.textContent = confirmLabel;
-    actions.append(confirm);
-    form.append(actions);
-    dialog.append(form);
-    document.body.append(dialog);
-    dialog.addEventListener("close", () => {
-      const accepted = dialog.returnValue === "confirm";
-      resolve(accepted ? (input ? input.value : true) : null);
-      dialog.remove();
-    }, { once: true });
-    dialog.showModal();
-    if (input && !readOnly) input.focus();
-    else confirm.focus();
-  });
-}
-
-async function confirmDialog(message, options = {}) {
-  return (await showAppDialog({ title: "Bitte bestätigen", message, ...options })) === true;
-}
-
-async function promptDialog(message, initialValue = "", options = {}) {
-  return showAppDialog({
-    title: options.title ?? "Angabe eingeben",
-    message,
-    inputLabel: options.inputLabel ?? "Eingabe",
-    inputValue: initialValue,
-    confirmLabel: options.confirmLabel ?? "Weiter",
-    ...options
-  });
-}
-
-async function showTemporaryPasswordDialog(password) {
-  return showAppDialog({
-    title: "Temporäres Passwort",
-    message: "Gib dieses Passwort jetzt sicher weiter. Es wird nach dem Schließen nicht erneut angezeigt.",
-    inputLabel: "Temporäres Passwort",
-    inputValue: password,
-    readOnly: true,
-    copyButton: true,
-    confirmLabel: "Schließen",
-    cancelLabel: null
-  });
-}
 
 function setNav() {
   const brand = document.querySelector(".brand");
@@ -523,13 +363,14 @@ function setNav() {
   document.querySelector("#nav-standalone-tournaments")?.addEventListener("click", () => navigateAppRoute("tournaments"));
   document.querySelector("#nav-users")?.addEventListener("click", () => navigateAppRoute("users"));
   document.querySelector("#nav-email")?.addEventListener("click", () => navigateAppRoute("email"));
-  document.querySelector("#nav-password")?.addEventListener("click", renderPasswordForm);
+  document.querySelector("#nav-password")?.addEventListener("click", () => navigateAppRoute("password"));
   document.querySelector("#logout")?.addEventListener("click", logout);
 }
 
 async function loadSession() {
   const csrf = await api("/api/csrf");
   csrfToken = csrf.token;
+  state.csrfToken = csrfToken;
   try {
     const result = await api("/api/auth/me");
     currentUser = result.user;
@@ -552,6 +393,54 @@ async function loadSession() {
     if (window.location.hash === "#login") renderLogin();
     else await renderPublicHome();
   }
+}
+
+function showSiblingContinuePrompt() {
+  const raw = sessionStorage.getItem("teamcamp-registration-contact");
+  if (!raw) return;
+  let contact;
+  try { contact = JSON.parse(raw); } catch { return; }
+  const dialog = document.createElement("dialog");
+  dialog.className = "app-dialog";
+  dialog.innerHTML = `<h2>Anmeldung abgeschickt</h2>
+    <p>Möchtest du ein weiteres Kind mit denselben Kontaktdaten anmelden?</p>
+    <p class="muted">Die Kontaktdaten (Sorgeberechtigte/r, E-Mail, Telefon, Adresse, Notfalltelefon) werden automatisch übernommen.</p>
+    <div class="form-actions">
+      <button class="button" type="button" id="sibling-cancel">Nein, fertig</button>
+      <button class="button primary" type="button" id="sibling-continue">Weiteres Kind anmelden</button>
+    </div>`;
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  dialog.querySelector("#sibling-cancel").addEventListener("click", () => {
+    dialog.close();
+    dialog.remove();
+    sessionStorage.removeItem("teamcamp-registration-contact");
+    renderPublicHome().catch((error) => showNotice(error.message, true));
+  });
+  dialog.querySelector("#sibling-continue").addEventListener("click", async () => {
+    dialog.close();
+    dialog.remove();
+    await renderPublicHome();
+    const link = document.querySelector(".public-registration-link");
+    if (link) {
+      link.click();
+      setTimeout(() => {
+        const form = document.querySelector("#public-registration-form");
+        if (!form) return;
+        const set = (name, value) => { const field = form.querySelector(`[name="${name}"]`); if (field && value) field.value = value; };
+        set("guardianName", contact.guardianName);
+        set("guardianEmail", contact.guardianEmail);
+        set("guardianPhone", contact.guardianPhone);
+        set("address", contact.address);
+        if (contact.emergencyPhone) set("emergencyPhone", contact.emergencyPhone);
+        if (contact.isMember) {
+          const memberYes = form.querySelector('input[name="isMember"][value="yes"]');
+          if (memberYes) memberYes.checked = true;
+        }
+        form.scrollIntoView({ behavior: "smooth" });
+      }, 200);
+    }
+  });
 }
 
 async function renderPublicHome() {
@@ -641,6 +530,7 @@ async function renderPublicHome() {
     </section>`;
   document.querySelector('a[href="#login"]')?.addEventListener("click", (event) => {
     event.preventDefault();
+    window.location.hash = "#login";
     renderLogin();
   });
   const registrationContent = document.querySelector("#public-registration-content");
@@ -714,7 +604,14 @@ async function renderPublicHome() {
         method: "POST", body: JSON.stringify(body)
       });
       showNotice(result.message, !result.confirmationSent);
-      await renderPublicHome();
+      // Kontaktdaten der Browsersitzung für Geschwister-Anmeldung vormerken (tab-spezifisch)
+      sessionStorage.setItem("teamcamp-registration-contact", JSON.stringify({
+        guardianName: body.guardianName, guardianEmail: body.guardianEmail,
+        guardianPhone: body.guardianPhone, address: body.address,
+        emergencyPhone: body.emergencyPhone, emailConsent: body.emailConsent,
+        isMember: body.isMember
+      }));
+      showSiblingContinuePrompt();
     } catch (error) { showNotice(error.message, true); }
   });
   document.querySelector("#newsletter-subscription-form")?.addEventListener("submit", async (event) => {
@@ -832,7 +729,7 @@ function renderLogin() {
       <form id="login-form">
         <div class="field"><label for="username">Benutzername</label><input id="username" name="username" autocomplete="username" required maxlength="80"></div>
         <div class="field" style="margin-top:.8rem"><label for="password">Passwort</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>
-        <div class="form-actions"><button class="button primary" type="submit">Login</button></div>
+        <div class="form-actions"><button class="button primary" type="submit">Login</button><a class="button" href="/">Zurück zur Startseite</a></div>
       </form>
     </section>`;
   document.querySelector("#login-form").addEventListener("submit", async (event) => {
@@ -845,6 +742,7 @@ function renderLogin() {
       });
       currentUser = result.user;
       csrfToken = result.csrfToken;
+      state.csrfToken = csrfToken;
       navigateAppRoute("dashboard", true);
     } catch (error) { showNotice(error.message, true); }
   });
@@ -860,22 +758,25 @@ async function renderPublicGallery(campId, uploadToken = "") {
   const { camp, images } = await api(endpoint, uploadToken ? {
     headers: { "X-Camp-Upload-Token": uploadToken }
   } : {});
+  const startIndex = images.length > 1 ? Math.floor(Math.random() * images.length) : 0;
   appRoot.innerHTML = `
     <section class="page-heading"><div><h1>${escapeHtml(camp.title)} · Galerie</h1>
       <p class="muted">Öffentlich freigegebene Camp-Bilder.</p></div><a class="button" href="/">Zur Camp-Übersicht</a></section>
     ${images.length ? `<section class="panel gallery-presentation">
-      <div class="gallery-feature"><img id="public-gallery-current" src="${escapeHtml(images[0].imageUrl)}" alt="${escapeHtml(images[0].title)}"></div>
-      <div class="gallery-presentation-info"><strong id="public-gallery-title">${escapeHtml(images[0].title)}</strong>
-        <span id="public-gallery-counter">1 / ${images.length}</span></div>
+      <div class="gallery-feature"><img id="public-gallery-current" src="${escapeHtml(images[startIndex].imageUrl)}" alt="${escapeHtml(images[startIndex].title)}"></div>
+      <div class="gallery-presentation-info"><strong id="public-gallery-title">${escapeHtml(images[startIndex].title)}</strong>
+        <span id="public-gallery-counter">${startIndex + 1} / ${images.length}</span></div>
       <div class="actions gallery-controls">
         <button class="button" type="button" id="gallery-previous">Zurück</button>
         <button class="button primary" type="button" id="gallery-play">Diashow starten</button>
         <button class="button" type="button" id="gallery-next">Weiter</button>
+        <button class="button" type="button" id="gallery-download" aria-label="Bild herunterladen">⬇ Download</button>
         <label class="check-field"><input id="gallery-random" type="checkbox"> Zufallsmodus</label>
         <label for="gallery-interval">Intervall (Sek.)</label>
         <input id="gallery-interval" type="number" min="1" max="30" value="5">
       </div>
-    </section><div class="gallery-thumbnails">${images.map((image, index) => `<button type="button" class="gallery-thumb" data-index="${index}" aria-label="Bild ${index + 1}: ${escapeHtml(image.title)}">
+      <p class="muted" style="margin-top:.5rem;font-size:.85em">Tipp: Klicke auf ein Thumbnail, um ein Bild als Startpunkt zu wählen. Für weitere Fotos den QR-Code erneut scannen oder die Seite nicht neu laden.</p>
+    </section><div class="gallery-thumbnails">${images.map((image, index) => `<button type="button" class="gallery-thumb${index === startIndex ? " gallery-thumb-active" : ""}" data-index="${index}" aria-label="Bild ${index + 1}: ${escapeHtml(image.title)}">
       <img src="${escapeHtml(image.imageUrl)}" alt=""><span>${escapeHtml(image.title)}</span></button>`).join("")}</div>`
       : `<div class="panel empty">Es wurden noch keine Bilder für diese öffentliche Galerie freigegeben.</div>`}
     ${uploadToken ? `<section class="panel public-gallery-upload"><h2>Bild zum Camp beitragen</h2>
@@ -886,7 +787,7 @@ async function renderPublicGallery(campId, uploadToken = "") {
       </div><div class="form-actions"><button class="button primary" type="submit">Bild hochladen</button></div></form>
       <p id="public-gallery-upload-result" class="muted" role="status"></p></section>` : ""}`;
   if (images.length) {
-    let currentIndex = 0;
+    let currentIndex = startIndex;
     const show = (index) => {
       currentIndex = (index + images.length) % images.length;
       const image = images[currentIndex];
@@ -901,6 +802,23 @@ async function renderPublicGallery(campId, uploadToken = "") {
     };
     document.querySelector("#gallery-previous").addEventListener("click", () => show(currentIndex - 1));
     document.querySelector("#gallery-next").addEventListener("click", next);
+    document.querySelector("#gallery-download").addEventListener("click", async () => {
+      const image = images[currentIndex];
+      try {
+        const response = await fetch(image.imageUrl);
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${image.title.replace(/[^a-zA-Z0-9äöüÄÖÜß_-]/g, "_")}.jpg`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      } catch {
+        window.open(image.imageUrl, "_blank");
+      }
+    });
     document.querySelector("#gallery-play").addEventListener("click", (event) => {
       if (gallerySlideshowTimer) {
         window.clearInterval(gallerySlideshowTimer);
@@ -916,7 +834,19 @@ async function renderPublicGallery(campId, uploadToken = "") {
         event.currentTarget.textContent = "Diashow pausieren";
       }
     });
-    document.querySelectorAll(".gallery-thumb").forEach((button) => button.addEventListener("click", () => show(Number(button.dataset.index))));
+    document.querySelectorAll(".gallery-thumb").forEach((button) => button.addEventListener("click", () => {
+      const index = Number(button.dataset.index);
+      show(index);
+      document.querySelectorAll(".gallery-thumb").forEach((thumb, i) => thumb.classList.toggle("gallery-thumb-active", i === index));
+      // Diashow automatisch starten ab diesem Bild, wenn sie läuft oder nicht
+      if (!gallerySlideshowTimer) {
+        const seconds = Number(document.querySelector("#gallery-interval").value);
+        if (Number.isInteger(seconds) && seconds >= 1 && seconds <= 30) {
+          gallerySlideshowTimer = window.setInterval(next, seconds * 1000);
+          document.querySelector("#gallery-play").textContent = "Diashow pausieren";
+        }
+      }
+    }));
   }
   document.querySelector("#public-gallery-upload-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -929,6 +859,7 @@ async function renderPublicGallery(campId, uploadToken = "") {
     try {
       const csrf = await api("/api/csrf");
       csrfToken = csrf.token;
+      state.csrfToken = csrfToken;
       const body = new FormData();
       body.append("image", file);
       body.append("title", new FormData(form).get("title").toString());
@@ -958,6 +889,10 @@ async function renderDashboard() {
         <span class="muted">Offene Camp-Anfragen</span><span class="metric">${stats.pendingRegistrationRequestCount}</span>
         <span class="dashboard-request-action">${stats.pendingRegistrationRequestCount ? "Jetzt prüfen →" : "Anfragen ansehen →"}</span>
       </button>
+      ${stats.failedEmailCount ? `<button type="button" class="card dashboard-request-card has-pending-requests" id="dashboard-failed-emails" aria-label="${stats.failedEmailCount} fehlgeschlagene E-Mails prüfen" style="border-color:#c0392b;background:#fdf0ef">
+        <span class="muted">Fehlgeschlagene E-Mails</span><span class="metric" style="color:#a22f2f">${stats.failedEmailCount}</span>
+        <span class="dashboard-request-action" style="color:#a22f2f">Im Bereich „Anfragen" erneut senden →</span>
+      </button>` : ""}
     </section>
     <section class="toolbar"><h2>Camps</h2><button class="button" id="refresh">Aktualisieren</button></section>
     ${camps.length ? `<div class="table-wrap"><table><thead><tr><th>Camp</th><th>Zeitraum</th><th>Ort</th><th>Gebühren</th><th>Öffentlich</th><th>Camp-Bereich</th></tr></thead>
@@ -972,6 +907,7 @@ async function renderDashboard() {
   document.querySelector("#new-camp").addEventListener("click", () => renderCampForm());
   document.querySelector("#refresh").addEventListener("click", renderDashboard);
   document.querySelector("#dashboard-open-requests").addEventListener("click", () => navigateAppRoute("requests"));
+  document.querySelector("#dashboard-failed-emails")?.addEventListener("click", () => navigateAppRoute("requests"));
   document.querySelectorAll(".open-camp").forEach((button) => button.addEventListener("click", () => openCamp(button.dataset.id)));
 }
 
@@ -1330,9 +1266,53 @@ async function renderBeamer() {
   let slideTimer = null;
   let refreshTimer = null;
   let clockTimer = null;
+  let isPaused = false;
+  let lastUpdateTime = null;
   const handleKeyDown = (event) => {
     if (event.key === "ArrowRight") document.querySelector("#beamer-next")?.click();
     if (event.key === "ArrowLeft") document.querySelector("#beamer-prev")?.click();
+    if (event.key === " " || event.code === "Space") {
+      event.preventDefault();
+      togglePause();
+    }
+  };
+  const togglePause = () => {
+    isPaused = !isPaused;
+    const badge = document.querySelector("#beamer-live-badge");
+    if (badge) {
+      badge.textContent = isPaused ? "Pausiert" : "Live";
+      badge.className = isPaused ? "beamer-live-badge beamer-live-paused" : "beamer-live-badge beamer-live-active";
+    }
+    if (isPaused) {
+      window.clearInterval(slideTimer);
+      window.clearInterval(refreshTimer);
+      slideTimer = null;
+      refreshTimer = null;
+    } else {
+      resumeTimers();
+    }
+  };
+  const resumeTimers = () => {
+    slideTimer = window.setInterval(() => { slideIndex = (slideIndex + 1) % slides.length; draw(); }, 20000);
+    refreshTimer = window.setInterval(() => fetchData().catch(() => {
+      const badge = document.querySelector("#beamer-live-badge");
+      if (badge) {
+        badge.textContent = `Verbindung unterbrochen – Retry in 12s`;
+        badge.className = "beamer-live-badge beamer-live-error";
+      }
+    }), 12000);
+  };
+  const updateLiveBadge = () => {
+    const badge = document.querySelector("#beamer-live-badge");
+    if (badge) {
+      if (lastUpdateTime) {
+        badge.textContent = `Aktualisiert um ${lastUpdateTime}`;
+        badge.className = "beamer-live-badge beamer-live-active";
+      } else {
+        badge.textContent = "Live";
+        badge.className = "beamer-live-badge beamer-live-active";
+      }
+    }
   };
   const publicView = window.location.pathname.startsWith("/turnier/");
   const token = window.location.pathname.match(/^\/turnier\/([^/]+)\/beamer\/?$/)?.[1];
@@ -1345,6 +1325,7 @@ async function renderBeamer() {
     tournament = result.tournament;
     slides = buildBeamerSlides(tournament, publicView);
     slideIndex %= slides.length;
+    lastUpdateTime = new Intl.DateTimeFormat("de-DE", { timeStyle: "short", timeZone: "Europe/Berlin" }).format(new Date());
     draw();
   };
   const draw = () => {
@@ -1373,7 +1354,10 @@ async function renderBeamer() {
         ${slide.content}</section>
       <footer class="beamer-footer"><div class="beamer-footer-group">
         <span class="beamer-slide-count">Ansicht ${slideIndex + 1} von ${slides.length}</span>
-        <div class="beamer-controls"><button class="button beamer-button" type="button" id="beamer-prev" aria-label="Vorherige Ansicht">‹</button>
+        <span id="beamer-live-badge" class="beamer-live-badge beamer-live-active">Live</span>
+        <div class="beamer-controls">
+          <button class="button beamer-button" type="button" id="beamer-pause" aria-label="Pause oder Fortsetzen">${isPaused ? "▶" : "⏸"}</button>
+          <button class="button beamer-button" type="button" id="beamer-prev" aria-label="Vorherige Ansicht">‹</button>
           <button class="button beamer-button" type="button" id="beamer-next" aria-label="Nächste Ansicht">›</button>
           <button class="button beamer-button" type="button" id="beamer-fullscreen">Vollbild</button></div>
         ${publicToken
@@ -1383,6 +1367,7 @@ async function renderBeamer() {
           : `<span class="beamer-status">Interne Anzeige</span>`}
       </div></footer>
     </main>`;
+    document.querySelector("#beamer-pause").addEventListener("click", togglePause);
     document.querySelector("#beamer-prev").addEventListener("click", () => { slideIndex = (slideIndex - 1 + slides.length) % slides.length; draw(); });
     document.querySelector("#beamer-next").addEventListener("click", () => { slideIndex = (slideIndex + 1) % slides.length; draw(); });
     document.querySelector("#beamer-fullscreen").addEventListener("click", () => {
@@ -1398,26 +1383,35 @@ async function renderBeamer() {
     }).format(new Date());
   };
   let resizeTimer = null;
+  let resizeObserver = null;
+  const rebuildSlides = () => {
+    if (!tournament) return;
+    slides = buildBeamerSlides(tournament, publicView);
+    slideIndex %= slides.length;
+    draw();
+  };
   const handleResize = () => {
     window.clearTimeout(resizeTimer);
-    resizeTimer = window.setTimeout(() => {
-      if (!tournament) return;
-      slides = buildBeamerSlides(tournament, publicView);
-      slideIndex %= slides.length;
-      draw();
-    }, 150);
+    resizeTimer = window.setTimeout(rebuildSlides, 150);
   };
+  if ("ResizeObserver" in window) {
+    resizeObserver = new ResizeObserver(() => {
+      window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(rebuildSlides, 250);
+    });
+    resizeObserver.observe(appRoot);
+  }
   await fetchData();
-  slideTimer = window.setInterval(() => { slideIndex = (slideIndex + 1) % slides.length; draw(); }, 20000);
-  refreshTimer = window.setInterval(() => fetchData().catch((error) => showNotice(error.message, true)), 12000);
+  resumeTimers();
   clockTimer = window.setInterval(updateClock, 1000);
   window.addEventListener("keydown", handleKeyDown);
   window.addEventListener("resize", handleResize);
   window.addEventListener("beforeunload", () => {
-    window.clearInterval(slideTimer);
-    window.clearInterval(refreshTimer);
+    if (slideTimer) window.clearInterval(slideTimer);
+    if (refreshTimer) window.clearInterval(refreshTimer);
     window.clearInterval(clockTimer);
     window.clearTimeout(resizeTimer);
+    resizeObserver?.disconnect();
     window.removeEventListener("keydown", handleKeyDown);
     window.removeEventListener("resize", handleResize);
     document.body.classList.remove("beamer-mode");
@@ -1431,7 +1425,8 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
     const { tournaments } = await api("/api/tournaments");
     appRoot.innerHTML = `<section class="page-heading"><div><h1>Eigenständige Turniere</h1>
       <p class="muted">Turniere unabhängig von einem Camp planen, Mannschaften mischen und Spielpläne verwalten.</p></div></section>
-      <form id="standalone-tournament-create" class="panel"><h2>Turnier anlegen</h2><div class="form-grid">
+      <details id="standalone-tournament-details" class="panel"><summary class="button" style="cursor:pointer;list-style:none">+ Turnier anlegen</summary>
+      <form id="standalone-tournament-create" style="margin-top:.8rem"><h2>Turnier anlegen</h2><div class="form-grid">
         <div class="field"><label for="standalone-name">Name</label><input id="standalone-name" name="name" maxlength="120" required></div>
         <div class="field"><label for="standalone-location">Spielort</label><input id="standalone-location" name="location" maxlength="160"></div>
         <div class="field"><label for="standalone-system">Spielsystem</label><select id="standalone-system" name="system">
@@ -1450,7 +1445,7 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
       <div id="standalone-team-name-list" class="form-grid">${standaloneTeamNameMarkup(4)}</div>
       <label class="check-field"><input type="checkbox" name="isPublic"> Öffentliches Turnier mit Lesezugang und QR-Code</label>
       <p class="muted">Öffentliche Turniere erscheinen auf der Startseite. Der QR-Code öffnet Spielplan und Ergebnisse ohne Anmeldung.</p>
-      <button class="button primary" type="submit">Turnier erstellen</button></form>
+      <button class="button primary" type="submit">Turnier erstellen</button></form></details>
       <section class="toolbar"><h2>Turniere</h2></section>
       ${tournaments.length ? `<div class="table-wrap"><table><thead><tr><th>Turnier</th><th>System</th><th>Datum / Ort</th><th>Spieler</th><th>Sichtbarkeit</th><th></th></tr></thead><tbody>
         ${tournaments.map((tournament) => `<tr><td>${escapeHtml(tournament.name)}</td><td>${tournamentSystemName(tournament.system)}</td>
@@ -1581,11 +1576,53 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
           <label class="check-field"><input type="checkbox" name="thirdPlaceMatch"> Spiel um Platz 3</label>
           <button class="button primary" type="submit">K.-o.-Phase vorbereiten</button></form>` : ""}</section>` : ""}
     ${renderCurrentLeagueStandings(tournament)}
+    ${tournament.planConfirmed && tournament.matches.length && tournament.matches.some((match) => match.bracket !== "groups")
+      ? renderTournamentScheduleEditor(tournament) : ""}
     ${tournament.matches.length ? `<section class="panel"><h2>Spielplan und Ergebnisse</h2>
-      ${renderStandaloneMatches(tournament.matches, tournament.venueCount, tournament.knockoutStarted, tournament.planConfirmed, tournament.system)}
+      ${["singleElimination", "doubleElimination", "worldCup"].includes(tournament.system) && tournament.matches.some((match) => match.bracket !== "groups")
+        ? `<div class="actions" style="margin-bottom:.8rem"><button class="button" type="button" id="standalone-view-toggle" data-view="bracket">Turnierbaum anzeigen</button></div>`
+        : ""}
+      <div id="standalone-matches-view">${renderStandaloneMatches(tournament.matches, tournament.venueCount, tournament.knockoutStarted, tournament.planConfirmed, tournament.system)}</div>
+      <div id="standalone-bracket-view" hidden>${
+        tournament.matches.some((match) => match.bracket !== "groups")
+          ? (tournament.system === "doubleElimination" ? renderDoubleEliminationBracket(tournament)
+            : renderKnockoutBracket({ ...tournament, byes: tournament.byes ?? [] }))
+          : ""
+      }</div>
       ${tournament.complete ? `<h2>Abschlusstabelle</h2>${renderFinalStandings(tournament)}` : ""}</section>` : ""}`;
 
   document.querySelector("#back-standalone-tournaments").addEventListener("click", () => navigateAppRoute("tournaments"));
+  document.querySelector("#standalone-view-toggle")?.addEventListener("click", (event) => {
+    const bracketView = document.querySelector("#standalone-bracket-view");
+    const matchesView = document.querySelector("#standalone-matches-view");
+    const showingBracket = !bracketView.hidden;
+    bracketView.hidden = showingBracket;
+    matchesView.hidden = !showingBracket;
+    event.currentTarget.textContent = showingBracket ? "Turnierbaum anzeigen" : "Tabelle anzeigen";
+    localStorage.setItem("teamcamp-standalone-view", showingBracket ? "table" : "bracket");
+  });
+  if (localStorage.getItem("teamcamp-standalone-view") === "bracket") {
+    const bracketView = document.querySelector("#standalone-bracket-view");
+    const matchesView = document.querySelector("#standalone-matches-view");
+    const toggle = document.querySelector("#standalone-view-toggle");
+    if (bracketView && matchesView && toggle && bracketView.innerHTML.trim()) {
+      bracketView.hidden = false;
+      matchesView.hidden = true;
+      toggle.textContent = "Tabelle anzeigen";
+    }
+  }
+  document.querySelector("#tournament-schedule-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    try {
+      await api(`/api/tournaments/${tournamentId}/schedule`, { method: "PUT", body: JSON.stringify({
+        venueCount: Number(values.get("venueCount")), matchDurationMinutes: Number(values.get("matchDurationMinutes")),
+        breakMinutes: Number(values.get("breakMinutes")), startDate: values.get("startDate"), startTime: values.get("startTime")
+      }) });
+      showNotice("Zeitplan gespeichert.");
+      await renderStandaloneTournaments(tournamentId);
+    } catch (error) { showNotice(error.message, true); }
+  });
   document.querySelector("#toggle-standalone-roster")?.addEventListener("click", (event) => {
     const editor = document.querySelector("#standalone-roster-editor");
     editor.hidden = !editor.hidden;
@@ -1904,21 +1941,61 @@ async function renderCampHome(campId) {
   document.querySelector(".delete-camp").addEventListener("click", () => deleteCamp(campId));
 }
 
+const PARTICIPANT_PRESETS = {
+  kompakt: ["birthDate", "isMember", "isCoach", "contact"],
+  standard: ["birthDate", "isMember", "isCoach", "contact", "email", "phone"],
+  ausfuehrlich: ["birthDate", "isMember", "isCoach", "contact", "email", "phone", "address", "emergencyPhone", "preferredFoot", "favoriteClub"]
+};
+const PARTICIPANT_COLUMN_LABELS = {
+  birthDate: "Geburtsdatum", isMember: "Mitglied", isCoach: "Trainer",
+  contact: "Kontakt", email: "E-Mail", phone: "Telefon", address: "Adresse",
+  emergencyPhone: "Notfalltel.", preferredFoot: "Lieblingsfuß", favoriteClub: "Lieblingsverein"
+};
+const participantCell = (person, column) => {
+  switch (column) {
+    case "birthDate": return `<td>${date(person.birthDate)}</td>`;
+    case "isMember": return `<td>${person.isMember ? "Ja" : "Nein"}</td>`;
+    case "isCoach": return `<td>${person.isCoach ? "Ja" : "Nein"}</td>`;
+    case "contact": return `<td>${escapeHtml(person.email || person.phone || "–")}</td>`;
+    case "email": return `<td>${escapeHtml(person.email || "–")}</td>`;
+    case "phone": return `<td>${escapeHtml(person.phone || "–")}</td>`;
+    case "address": return `<td>${escapeHtml(person.address || "–")}</td>`;
+    case "emergencyPhone": return `<td>${escapeHtml(person.emergencyPhone || "–")}</td>`;
+    case "preferredFoot": return `<td>${escapeHtml(person.preferredFoot || "–")}</td>`;
+    case "favoriteClub": return `<td>${escapeHtml(person.favoriteClub || "–")}</td>`;
+    default: return "";
+  }
+};
+
 async function renderParticipants(search = "") {
   const result = await api(`/api/participants${search ? `?search=${encodeURIComponent(search)}` : ""}`);
+  const savedPreset = ["kompakt", "standard", "ausfuehrlich"].includes(localStorage.getItem("teamcamp-participant-preset"))
+    ? localStorage.getItem("teamcamp-participant-preset") : "standard";
+  const columns = PARTICIPANT_PRESETS[savedPreset];
   appRoot.innerHTML = `
     <section class="page-heading"><div><h1>Teilnehmer-Pool</h1><p class="muted">Personenprofile und Trainer verwalten.</p></div>
       <button class="button primary" id="new-participant">Person anlegen</button></section>
     <form id="participant-search" class="toolbar"><input aria-label="Teilnehmer suchen" name="search" placeholder="Nach Vor- oder Nachname suchen" value="${escapeHtml(search)}" style="max-width:340px">
-      <button class="button" type="submit">Suchen</button></form>
-    ${result.participants.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Geburtsdatum</th><th>Mitglied</th><th>Trainer</th><th>Kontakt</th><th>Aktionen</th></tr></thead><tbody>
+      <button class="button" type="submit">Suchen</button>
+      <label for="participant-preset" style="margin-left:auto">Anzeige</label>
+      <select id="participant-preset" aria-label="Spaltenanzeige wählen">
+        <option value="kompakt" ${savedPreset === "kompakt" ? "selected" : ""}>Kompakt</option>
+        <option value="standard" ${savedPreset === "standard" ? "selected" : ""}>Standard</option>
+        <option value="ausfuehrlich" ${savedPreset === "ausfuehrlich" ? "selected" : ""}>Ausführlich</option>
+      </select></form>
+    ${result.participants.length ? `<div class="table-wrap participants-preset-${savedPreset}"><table><thead><tr>
+        <th>Name</th>${columns.map((column) => `<th>${PARTICIPANT_COLUMN_LABELS[column]}</th>`).join("")}<th>Aktionen</th>
+      </tr></thead><tbody>
       ${result.participants.map((person) => `<tr>
         <td><button class="text-link participant-detail" data-id="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</button></td>
-        <td>${date(person.birthDate)}</td><td>${person.isMember ? "Ja" : "Nein"}</td><td>${person.isCoach ? "Ja" : "Nein"}</td>
-        <td>${escapeHtml(person.email || person.phone || "–")}</td>
+        ${columns.map((column) => participantCell(person, column)).join("")}
         <td><div class="actions"><button class="button edit-participant" data-id="${person.id}">Bearbeiten</button><button class="button danger delete-participant" data-id="${person.id}">Löschen</button></div></td>
       </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine Personen gefunden.</div>`}`;
   document.querySelector("#new-participant").addEventListener("click", () => renderParticipantForm());
+  document.querySelector("#participant-preset").addEventListener("change", (event) => {
+    localStorage.setItem("teamcamp-participant-preset", event.currentTarget.value);
+    renderParticipants(search);
+  });
   document.querySelector("#participant-search").addEventListener("submit", (event) => {
     event.preventDefault();
     renderParticipants(new FormData(event.currentTarget).get("search").toString().trim());
@@ -2224,9 +2301,13 @@ async function renderCampRegistrations(campId) {
       <article class="card"><div class="muted">Einnahmen (Ist)</div><div class="metric">${money(paidCents / 100)}</div></article>
     </section>
     <section class="toolbar"><h2>Neue Anmeldung</h2></section>
-    ${available.length ? `<form id="registration-form" class="panel actions"><label for="participant-select">Teilnehmerprofil</label><select id="participant-select" name="participantId" required>
-      <option value="">Bitte auswählen</option>${available.map((person) => `<option value="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}${person.isMember ? " · Mitglied" : ""}</option>`).join("")}
-      </select><button class="button primary" type="submit">Login</button><button class="button" type="button" id="new-from-camp">Neue Person anlegen</button></form>` : `<div class="panel empty">Alle Personen im Pool sind bereits angemeldet oder der Teilnehmer-Pool ist leer.</div>`}
+    <div class="panel actions" style="flex-wrap:wrap;gap:.5rem">
+      ${available.length ? `<form id="registration-form" style="display:flex;gap:.5rem;align-items:center;flex:1;min-width:250px"><label for="participant-select" style="white-space:nowrap">Teilnehmerprofil</label><select id="participant-select" name="participantId" required style="flex:1">
+        <option value="">Bitte auswählen</option>${available.map((person) => `<option value="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}${person.isMember ? " · Mitglied" : ""}</option>`).join("")}
+        </select><button class="button primary" type="submit">Anmelden</button></form>` : ""}
+      <button class="button" type="button" id="new-from-camp">+ Neue Person anlegen</button>
+    </div>
+    ${!available.length ? `<div class="panel empty" style="margin-top:.5rem">Alle Personen im Pool sind bereits angemeldet oder der Teilnehmer-Pool ist leer.</div>` : ""}
     <section class="toolbar"><h2>Anmeldungen</h2>
       <a class="button" href="/api/camps/${campId}/registrations/export.csv" download>Teilnehmerliste als CSV exportieren</a></section>
     <section class="panel toolbar registration-list-controls" aria-label="Teilnehmerliste filtern und sortieren">
@@ -2258,20 +2339,11 @@ async function renderCampRegistrations(campId) {
         <td>${date(String(row.registeredAt).slice(0, 10))}</td>
         <td>${row.status === "cancelled" ? "Abgemeldet" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</td>
         <td><div class="actions"><button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
-          ${row.status === "registered" ? `<button class="button payment-toggle" data-id="${row.id}" data-paid="${row.paymentStatus === "paid"}">${row.paymentStatus === "paid" ? "Zahlung zurücksetzen" : "Als bezahlt markieren"}</button><button class="button danger cancel-registration" data-id="${row.id}">Abmelden</button>` : `<button class="button danger delete-cancelled-registration" data-id="${row.id}">Anmeldung entfernen</button>`}</div></td>
+          ${row.status === "registered" ? `<button class="button danger cancel-registration" data-id="${row.id}">Abmelden</button>` : `<button class="button danger delete-cancelled-registration" data-id="${row.id}">Anmeldung entfernen</button>`}</div></td>
       </tr>`).join("") : `<tr><td colspan="11">${result.registrations.length ? "Keine passenden Anmeldungen gefunden." : "Noch keine Anmeldungen für dieses Camp."}</td></tr>`;
       document.querySelectorAll(".edit-camp-registration").forEach((button) => button.addEventListener("click", () => {
         const registration = result.registrations.find((row) => row.id === button.dataset.id);
         renderRegistrationEditor(registration, () => renderCampRegistrations(campId));
-      }));
-      document.querySelectorAll(".payment-toggle").forEach((button) => button.addEventListener("click", async () => {
-        try {
-          await api(`/api/registrations/${button.dataset.id}/payment`, {
-            method: "PATCH", body: JSON.stringify({ paid: button.dataset.paid !== "true" })
-          });
-          showNotice(button.dataset.paid === "true" ? "Zahlung wieder auf offen gesetzt." : "Zahlung als bezahlt gespeichert.");
-          await renderCampRegistrations(campId);
-        } catch (error) { showNotice(error.message, true); }
       }));
       document.querySelectorAll(".cancel-registration").forEach((button) => button.addEventListener("click", async () => {
         if (!await confirmDialog("Person wirklich aus diesem Camp abmelden? Das Teilnehmerprofil bleibt erhalten.")) return;
@@ -2391,10 +2463,57 @@ async function renderCampAttendance(campId, selectedDate = null) {
   }));
 }
 
-async function renderCampFinances(campId, editingId = null) {
+const financeEntryFormMarkup = (editing, today) => `
+  <div class="grid">
+    <label class="field">Typ
+      <select name="type" required>
+        <option value="income" ${editing?.type === "income" ? "selected" : ""}>Einnahme</option>
+        <option value="expense" ${editing?.type === "expense" ? "selected" : ""}>Ausgabe</option>
+      </select>
+    </label>
+    <label class="field">Betrag (€)
+      <input name="amount" type="number" min="0" max="99999999.99" step="0.01" required
+        value="${editing ? (editing.amountCents / 100).toFixed(2) : ""}">
+    </label>
+    <label class="field">Datum
+      <input name="date" type="date" required value="${escapeHtml(editing?.date ?? today)}">
+    </label>
+    <label class="field">Kategorie
+      <input name="category" type="text" maxlength="80" required placeholder="z. B. Verpflegung"
+        value="${escapeHtml(editing?.category ?? "")}">
+    </label>
+    <label class="field">Beschreibung
+      <input name="description" type="text" maxlength="240" required
+        value="${escapeHtml(editing?.description ?? "")}">
+    </label>
+  </div>`;
+
+function openFinanceEditDialog(campId, entry, today, onSaved) {
+  openEditDialog({
+    title: "Buchung bearbeiten",
+    contentHtml: financeEntryFormMarkup(entry, today),
+    submitLabel: "Änderungen speichern",
+    onSubmit: async (form) => {
+      const values = new FormData(form);
+      await api(`/api/camps/${campId}/finances/${entry.id}`, {
+        method: "PUT",
+        body: JSON.stringify({
+          type: values.get("type"),
+          amount: Number(values.get("amount")),
+          date: values.get("date"),
+          category: values.get("category"),
+          description: values.get("description")
+        })
+      });
+      showNotice("Buchung aktualisiert.");
+      await onSaved();
+    }
+  });
+}
+
+async function renderCampFinances(campId) {
   const camp = camps.find((item) => item.id === campId) ?? (await api(`/api/camps/${campId}`)).camp;
   const result = await api(`/api/camps/${campId}/finances`);
-  const editing = result.entries.find((entry) => entry.id === editingId) ?? null;
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   appRoot.innerHTML = `
@@ -2410,37 +2529,23 @@ async function renderCampFinances(campId, editingId = null) {
         <article class="card"><div class="muted">Ausgaben</div><div class="metric">${money(result.summary.manualExpenseCents / 100)}</div></article>
         <article class="card"><div class="muted">Saldo</div><div class="metric">${money(result.summary.balanceCents / 100)}</div></article>
       </section>
-      <form id="finance-form" class="panel form-card">
-        <h3>${editing ? "Buchung bearbeiten" : "Manuelle Buchung erfassen"}</h3>
+      ${result.openRegistrations?.length ? `<section class="toolbar"><h3>Offene Beiträge (${result.openRegistrations.length})</h3></section>
+      <div class="panel"><div class="table-wrap"><table><thead><tr><th>Name</th><th>Anmeldedatum</th><th>Beitrag</th><th>Aktion</th></tr></thead><tbody>
+        ${result.openRegistrations.map((row) => `<tr>
+          <td>${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</td>
+          <td>${date(String(row.registeredAt).slice(0, 10))}</td>
+          <td>${money(row.feeCents / 100)}</td>
+          <td><button class="button primary mark-paid" data-id="${row.id}">Als bezahlt markieren</button></td>
+        </tr>`).join("")}</tbody></table></div></div>` : ""}
+      <details id="finance-form-details" class="panel form-card">
+        <summary class="button" style="cursor:pointer;list-style:none">+ Neue Buchung</summary>
+        <h3>Manuelle Buchung erfassen</h3>
         <p class="muted">Teilnahmegebühren werden automatisch aus den Zahlungen berechnet und hier nicht manuell eingetragen.</p>
-        <div class="grid">
-          <label class="field">Typ
-            <select name="type" required>
-              <option value="income" ${editing?.type === "income" ? "selected" : ""}>Einnahme</option>
-              <option value="expense" ${editing?.type === "expense" ? "selected" : ""}>Ausgabe</option>
-            </select>
-          </label>
-          <label class="field">Betrag (€)
-            <input name="amount" type="number" min="0" max="99999999.99" step="0.01" required
-              value="${editing ? (editing.amountCents / 100).toFixed(2) : ""}">
-          </label>
-          <label class="field">Datum
-            <input name="date" type="date" required value="${escapeHtml(editing?.date ?? today)}">
-          </label>
-          <label class="field">Kategorie
-            <input name="category" type="text" maxlength="80" required placeholder="z. B. Verpflegung"
-              value="${escapeHtml(editing?.category ?? "")}">
-          </label>
-          <label class="field">Beschreibung
-            <input name="description" type="text" maxlength="240" required
-              value="${escapeHtml(editing?.description ?? "")}">
-          </label>
-        </div>
+        ${financeEntryFormMarkup(null, today)}
         <div class="actions">
-          <button class="button primary" type="submit">${editing ? "Änderungen speichern" : "Buchung speichern"}</button>
-          ${editing ? '<button class="button" id="cancel-finance-edit" type="button">Abbrechen</button>' : ""}
+          <button class="button primary" type="submit">Buchung speichern</button>
         </div>
-      </form>
+      </details>
       <section class="toolbar"><h3>Manuelle Buchungen</h3></section>
       ${result.entries.length ? `<div class="table-wrap"><table><thead><tr><th>Datum</th><th>Typ</th><th>Kategorie</th><th>Beschreibung</th><th>Betrag</th><th>Aktionen</th></tr></thead><tbody>
         ${result.entries.map((entry) => `<tr>
@@ -2452,6 +2557,15 @@ async function renderCampFinances(campId, editingId = null) {
         </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine manuellen Buchungen für dieses Camp.</div>`}
     </section>`;
   wireCampMenu(campId, "finances");
+  document.querySelectorAll(".mark-paid").forEach((button) => button.addEventListener("click", async () => {
+    try {
+      await api(`/api/registrations/${button.dataset.id}/payment`, {
+        method: "PATCH", body: JSON.stringify({ paid: true })
+      });
+      showNotice("Zahlung als bezahlt gespeichert.");
+      await renderCampFinances(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
   document.querySelector("#finance-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -2463,17 +2577,17 @@ async function renderCampFinances(campId, editingId = null) {
       description: form.get("description")
     };
     try {
-      await api(`/api/camps/${campId}/finances${editing ? `/${editing.id}` : ""}`, {
-        method: editing ? "PUT" : "POST",
+      await api(`/api/camps/${campId}/finances`, {
+        method: "POST",
         body: JSON.stringify(payload)
       });
-      showNotice(editing ? "Buchung aktualisiert." : "Buchung gespeichert.");
+      showNotice("Buchung gespeichert.");
       await renderCampFinances(campId);
     } catch (error) { showNotice(error.message, true); }
   });
-  document.querySelector("#cancel-finance-edit")?.addEventListener("click", () => renderCampFinances(campId));
   document.querySelectorAll(".edit-finance-entry").forEach((button) => button.addEventListener("click", () => {
-    renderCampFinances(campId, button.dataset.id);
+    const entry = result.entries.find((item) => item.id === button.dataset.id);
+    if (entry) openFinanceEditDialog(campId, entry, today, () => renderCampFinances(campId));
   }));
   document.querySelectorAll(".delete-finance-entry").forEach((button) => button.addEventListener("click", async () => {
     if (!await confirmDialog("Diese manuelle Buchung wirklich löschen?")) return;
@@ -2497,7 +2611,8 @@ async function renderCampBadges(campId) {
       <section class="page-heading"><div><h2>Abzeichen / Prüfungs-Events</h2>
         <p class="muted">DFB-Abzeichen mit fünf festen Stationen oder neutrale Events mit eigenen Stationen anlegen und Ergebnisse als CSV exportieren.</p></div>
         <a class="button" href="/api/camps/${campId}/badge-results/export.csv">Ergebnisse als CSV exportieren</a></section>
-      <form id="badge-event-create" class="panel"><h3>Prüfungsevent anlegen</h3><div class="form-grid">
+      <details id="badge-event-details" class="panel"><summary class="button" style="cursor:pointer;list-style:none">+ Prüfungsevent anlegen</summary>
+      <form id="badge-event-create" style="margin-top:.8rem"><h3>Prüfungsevent anlegen</h3><div class="form-grid">
         <div class="field"><label for="badge-event-name">Name</label><input id="badge-event-name" name="name" maxlength="120" required placeholder="z. B. DFB-Fußballabzeichen"></div>
         <div class="field"><label for="badge-event-date">Prüfungsdatum</label><input id="badge-event-date" name="eventDate" type="date" min="${escapeHtml(camp.startsOn)}" max="${escapeHtml(camp.endsOn)}" value="${escapeHtml(campDayOrStart(camp))}" required></div>
         <div class="field"><label for="badge-event-type">Eventtyp</label><select id="badge-event-type" name="type">
@@ -2505,7 +2620,7 @@ async function renderCampBadges(campId) {
           <option value="neutral">Neutrales Event (1–10 eigene Stationen)</option>
         </select></div>
       </div><div id="badge-neutral-stations" hidden>${badgeStationEditorMarkup([{ name: "Station 1", maxScore: 10 }])}</div>
-      <div class="form-actions"><button class="button primary" type="submit">Event anlegen</button></div></form>
+      <div class="form-actions"><button class="button primary" type="submit">Event anlegen</button></div></form></details>
       <section class="toolbar"><h2>Prüfungsevents</h2></section>
       ${events.length ? events.map((event) => `<article class="panel badge-event" data-event-id="${event.id}">
         <div class="toolbar"><div><h3>${escapeHtml(event.name)}</h3><p class="muted">${date(event.eventDate)} · ${event.type === "dfb" ? "DFB-Abzeichen" : "Neutrales Event"} · ${event.results.length} Ergebnisse erfasst</p></div></div>
@@ -2654,7 +2769,9 @@ async function renderTrainingResources(campId, editingId = null) {
     <section class="camp-content camp-module-content">
       <section class="page-heading"><div><h2>Trainingsbibliothek</h2>
         <p class="muted">Campbezogene Trainingsunterlagen als PDF verwalten und Trainern zuweisen.</p></div></section>
-      <form id="training-resource-form" class="panel">
+      <details id="training-form-details" class="panel" ${editing ? "open" : ""}>
+        <summary class="button" style="cursor:pointer;list-style:none">${editing ? "Trainingsunterlage bearbeiten" : "+ PDF hochladen"}</summary>
+      <form id="training-resource-form" style="margin-top:.8rem">
         <h3>${editing ? "Trainingsunterlage bearbeiten" : "PDF hochladen"}</h3>
         <div class="form-grid">
           <div class="field"><label for="training-title">Titel</label><input id="training-title" name="title" maxlength="120" required value="${escapeHtml(editing?.title ?? "")}"></div>
@@ -2671,7 +2788,7 @@ async function renderTrainingResources(campId, editingId = null) {
         </div>
         <div class="form-actions">${editing ? `<button type="button" class="button" id="cancel-training-edit">Abbrechen</button>` : ""}
           <button class="button primary" type="submit">${editing ? "Änderungen speichern" : "PDF hochladen"}</button></div>
-      </form>
+      </form></details>
       <section class="toolbar"><h2>Gespeicherte Unterlagen</h2></section>
       ${resources.length ? `<div class="grid training-resource-list">${resources.map((resource) => `<article class="panel training-resource">
         <div class="toolbar"><div><span class="pill">${escapeHtml(resource.category)}</span><h3>${escapeHtml(resource.title)}</h3></div></div>
@@ -2922,11 +3039,14 @@ function renderSchoolSchedule(camp, days, activities) {
   }).join("");
   const firstDate = dateLabel(days[0]);
   const lastDate = dateLabel(days[days.length - 1]);
+  const startOffset = start % 60;
+  const hourHeight = (duration * 1.5) / ((end - start) / 60);
+  const gridOffsetPx = (startOffset / 60) * hourHeight;
   return `<section id="school-plan-print" class="school-plan-print">
     <header class="school-plan-print-heading"><h2>${escapeHtml(camp.title)} · Wochenstundenplan</h2>
       <p class="muted">${escapeHtml(firstDate)}–${escapeHtml(lastDate)} · ${escapeHtml(camp.dailyStart)}–${escapeHtml(camp.dailyEnd)}</p></header>
     <div class="school-plan-scroll" role="region" aria-label="Stundenplan, horizontal scrollbar" tabindex="0">
-      <div class="school-plan" style="--school-day-count:${days.length};--school-plan-height:${duration * 1.5}px">
+      <div class="school-plan" style="--school-day-count:${days.length};--school-plan-height:${duration * 1.5}px;--grid-hour-height:${hourHeight}px;--grid-offset:${gridOffsetPx}px">
         <div class="school-plan-header">Zeit</div>${days.map((day) => `<div class="school-plan-header school-plan-header-day">${escapeHtml(dateLabel(day))}</div>`).join("")}
         <div class="school-plan-time-axis">${hourLabels.join("")}</div>${dayMarkup}
       </div>
@@ -3944,6 +4064,12 @@ async function renderUsers() {
       </div><div class="form-actions"><button class="button primary" type="submit" ${smtp.configured ? "" : "disabled"}>Verbindung prüfen und Testmail senden</button></div></form>
       <p id="smtp-test-result" class="muted" role="status" aria-live="polite"></p>
     </section>
+    <section class="panel form-card admin-smtp-panel"><h2>Daten-Backup</h2>
+      <p class="muted">Erstellt eine konsistente Sicherung der Datenbank (über VACUUM INTO) und der hochgeladenen Dateien.
+        Backups älter als 28 Tage werden automatisch entfernt. Für laufende Backups kann zusätzlich ein geplanter Host-Job eingerichtet werden.</p>
+      <div class="form-actions"><button class="button primary" type="button" id="create-backup">Jetzt sichern</button></div>
+      <p id="backup-result" class="muted" role="status" aria-live="polite"></p>
+    </section>
     <section class="panel form-card"><h2>Benutzerkonto anlegen</h2>
       <form id="create-user-form"><div class="form-grid">
         <div class="field"><label for="new-username">Benutzername</label><input id="new-username" name="username" required minlength="3" maxlength="80" autocomplete="off"></div>
@@ -3960,7 +4086,21 @@ async function renderUsers() {
         <td>${dateTime(user.createdAt)}</td>
         <td><div class="actions">${user.id !== currentUser.id ? `<button class="button reset-user-password" data-id="${user.id}">Passwort zurücksetzen</button><button class="button danger delete-user" data-id="${user.id}">Löschen</button>` : "Eigenes Passwort über „Passwort ändern“ aktualisieren"}</div></td>
       </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine Benutzerkonten vorhanden.</div>`}`;
-  document.querySelector("#users-dashboard").addEventListener("click", renderDashboard);
+  document.querySelector("#users-dashboard").addEventListener("click", () => navigateAppRoute("dashboard"));
+  document.querySelector("#create-backup").addEventListener("click", async () => {
+    const result = document.querySelector("#backup-result");
+    const button = document.querySelector("#create-backup");
+    button.disabled = true;
+    result.textContent = "Backup wird erstellt …";
+    try {
+      const response = await api("/api/admin/backup", { method: "POST", body: "{}" });
+      result.textContent = `${response.message} Gespeichert unter: ${response.databasePath}`;
+    } catch (error) {
+      result.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
   document.querySelector("#smtp-test-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -4055,6 +4195,7 @@ function renderPasswordForm() {
         })
       });
       csrfToken = result.csrfToken;
+      state.csrfToken = csrfToken;
       showNotice("Passwort geändert. Andere Sitzungen dieses Kontos wurden beendet.");
       await restoreAppRoute();
     } catch (error) { showNotice(error.message, true); }
@@ -4123,6 +4264,7 @@ function renderCampForm(camp = null) {
         method: camp ? "PUT" : "POST",
         body: JSON.stringify(body)
       });
+      camps = (await api("/api/camps")).camps;
       showNotice(camp ? "Camp gespeichert." : "Camp angelegt.");
       if (camp && activeCampId === camp.id) await renderCampHome(camp.id);
       else await renderDashboard();
@@ -4149,6 +4291,7 @@ async function uploadLogo(campId) {
     form.append("logo", picker.files[0]);
     try {
       await api(`/api/camps/${campId}/logo`, { method: "POST", body: form });
+      camps = (await api("/api/camps")).camps;
       showNotice("Camp-Logo gespeichert.");
       if (activeCampId === campId) navigateCampModule(campId, "overview");
       else await renderDashboard();
@@ -4175,6 +4318,7 @@ async function logout() {
     await api("/api/auth/logout", { method: "POST" });
     currentUser = null;
     csrfToken = "";
+    state.csrfToken = csrfToken;
     activeCampId = null;
     sessionStorage.removeItem("activeCampId");
     window.history.replaceState(null, "", "/");
@@ -4184,8 +4328,16 @@ async function logout() {
 }
 
 window.addEventListener("hashchange", () => {
-  if (!currentUser && window.location.hash === "#login") renderLogin();
-  else if (currentUser) restoreAppRoute().catch((error) => showNotice(error.message, true));
+  if (!currentUser) {
+    if (window.location.hash === "#login") {
+      renderLogin();
+    } else {
+      // Zurück von #login zur Startseite (oder leerem Hash)
+      renderPublicHome().catch((error) => showNotice(error.message, true));
+    }
+  } else if (currentUser) {
+    restoreAppRoute().catch((error) => showNotice(error.message, true));
+  }
 });
 
 const galleryRoute = new URLSearchParams(window.location.search);
@@ -4206,8 +4358,20 @@ if (beamerRoute) {
       <a class="button" href="/">Zur Startseite</a></section>`;
   });
 } else if (galleryUploadCampId) {
+  // Token für Reload-Schutz in sessionStorage sichern (tab-spezifisch, wird beim Schließen verworfen)
+  sessionStorage.setItem("gallery-upload-camp-id", galleryUploadCampId);
+  sessionStorage.setItem("gallery-upload-token", galleryUploadToken);
   window.history.replaceState(null, "", "/");
   renderPublicGallery(galleryUploadCampId, galleryUploadToken).catch((error) => {
+    appRoot.innerHTML = `<div class="panel"><h1>Upload-Link ungültig</h1><p>${escapeHtml(error.message)}</p><a class="button" href="/">Zur Startseite</a></div>`;
+  });
+} else if (sessionStorage.getItem("gallery-upload-camp-id")) {
+  // Nach Page-Reload: Upload-Formular aus sessionStorage wiederherstellen
+  const savedCampId = sessionStorage.getItem("gallery-upload-camp-id");
+  const savedToken = sessionStorage.getItem("gallery-upload-token");
+  sessionStorage.removeItem("gallery-upload-camp-id");
+  sessionStorage.removeItem("gallery-upload-token");
+  renderPublicGallery(savedCampId, savedToken).catch((error) => {
     appRoot.innerHTML = `<div class="panel"><h1>Upload-Link ungültig</h1><p>${escapeHtml(error.message)}</p><a class="button" href="/">Zur Startseite</a></div>`;
   });
 } else if (galleryCampId) {
