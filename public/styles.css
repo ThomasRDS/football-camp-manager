@@ -347,6 +347,7 @@ fieldset.field legend { padding: 0 .25rem; font-weight: 650; }
   .tournament-display-actions { align-items: flex-start; }
   .tournament-display-actions .button { flex: 1 1 100%; }
   .page-heading { align-items: flex-start; flex-direction: column; }
+  .toolbar { flex-wrap: wrap; }
   .form-grid { grid-template-columns: 1fr; }
   .field.full { grid-column: auto; }
   .schedule-toolbar { align-items: stretch; }
@@ -366,6 +367,65 @@ fieldset.field legend { padding: 0 .25rem; font-weight: 650; }
   .camp-menu.mobile-open { display: flex; }
   .camp-menu-item { width: 100%; padding: .8rem .85rem; }
   .camp-menu-item.selected { box-shadow: inset 3px 0 0 var(--green); }
+  .camp-module-content > .grid,
+  .camp-module-content > .camp-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
+  .camp-module-content > .grid > .card { min-width: 0; padding: .65rem; }
+  .camp-module-content > .grid > .card .metric { overflow-wrap: anywhere; font-size: clamp(1.15rem, 5vw, 1.45rem); line-height: 1.2; }
+  .camp-module-content > .camp-metrics > .camp-metric { min-width: 0; gap: .1rem; padding: .55rem .65rem; }
+  .camp-module-content > .camp-metrics > .camp-metric span { font-size: .75rem; line-height: 1.25; }
+  .camp-module-content > .camp-metrics > .camp-metric strong { overflow-wrap: anywhere; font-size: clamp(1.15rem, 5vw, 1.4rem); line-height: 1.2; }
+  .attendance-date-picker { width: 100%; }
+  .registration-list-controls { align-items: stretch; }
+  .registration-list-controls > * { flex: 1 1 100%; min-width: 0; }
+  .camp-registration-table-wrap,
+  .attendance-table-wrap { overflow: visible; border: 0; background: transparent; }
+  .camp-registration-roster,
+  .attendance-roster { display: block; width: 100%; min-width: 0; }
+  .camp-registration-roster thead,
+  .attendance-roster thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .camp-registration-roster tbody,
+  .attendance-roster tbody { display: grid; gap: .55rem; }
+  .camp-registration-roster tbody > .camp-registration-row,
+  .attendance-roster tbody > tr:not(.attendance-history-row) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .25rem .55rem;
+    padding: .65rem;
+    border: 1px solid var(--border);
+    border-radius: .65rem;
+    background: white;
+  }
+  .camp-registration-roster td,
+  .attendance-roster td { display: grid; align-content: start; gap: .08rem; min-width: 0; padding: .2rem .25rem; border: 0; overflow-wrap: anywhere; }
+  .camp-registration-roster td::before,
+  .attendance-roster td::before { content: attr(data-label); color: var(--muted); font-size: .7rem; font-weight: 650; line-height: 1.2; }
+  .camp-registration-roster td[data-label="Name"],
+  .attendance-roster td[data-label="Kind"] { grid-column: 1 / -1; padding-bottom: .35rem; font-size: 1.05rem; font-weight: 700; }
+  .camp-registration-roster td[data-label="Name"]::before,
+  .attendance-roster td[data-label="Kind"]::before { font-size: .72rem; }
+  .camp-registration-roster td[data-label="Aktionen"],
+  .attendance-roster td[data-label="Letzter Eintrag"],
+  .attendance-roster td[data-label="Aktion"],
+  .attendance-roster td[data-label="Verlauf"] { grid-column: 1 / -1; }
+  .camp-registration-roster td[data-label="Aktionen"] .actions,
+  .attendance-roster td[data-label="Aktion"] .actions { display: flex; }
+  .camp-registration-roster td[data-label="Aktionen"] .button,
+  .attendance-roster td[data-label="Aktion"] .button { flex: 1 1 8rem; min-height: 2.75rem; }
+  .camp-registration-roster tbody > tr:not(.camp-registration-row) { display: block; padding: .8rem; }
+  .camp-registration-roster tbody > tr:not(.camp-registration-row) td { display: block; }
+  .camp-registration-roster tbody > tr:not(.camp-registration-row) td::before,
+  .attendance-roster tr.attendance-history-row td::before { content: none; }
+  .attendance-roster tbody > tr.attendance-history-row { display: block; margin-top: -.5rem; padding: .55rem .75rem; border: 1px solid var(--border); border-radius: .55rem; background: #f7faf8; }
+  .attendance-roster tr.attendance-history-row[hidden] { display: none; }
+  .attendance-roster tr.attendance-history-row td { display: block; }
+  .attendance-roster tr.attendance-history-row td[colspan] { padding: 0; }
   .group-section-heading { align-items: flex-start; flex-direction: column; }
   .group-team-heading { align-items: flex-start; flex-wrap: wrap; }
   .group-member { grid-template-columns: auto minmax(0, 1fr); }

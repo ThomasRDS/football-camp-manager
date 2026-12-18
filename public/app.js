@@ -1868,12 +1868,35 @@ function wireCampMenu(campId, selected) {
     document.querySelector("#camp-menu")?.classList.toggle("mobile-open", !expanded);
   });
   document.querySelectorAll(".camp-menu-item").forEach((button) => button.addEventListener("click", () => {
+    const menuToggle = document.querySelector("#camp-menu-toggle");
+    const menu = document.querySelector("#camp-menu");
+    menuToggle?.setAttribute("aria-expanded", "false");
+    menu?.classList.remove("mobile-open");
     navigateCampModule(campId, button.dataset.campPage);
   }));
   document.querySelector("#camp-menu-toggle")?.setAttribute("aria-label", `Camp-Menü. Aktuell: ${
     ({ overview: "Camp-Übersicht", participants: "Teilnehmende", attendance: "Anwesenheit", schedule: "Wochenplanung", groups: "Gruppen", badges: "Abzeichen", training: "Trainingsbibliothek", gallery: "Galerie", tournaments: "Turniere", finances: "Finanzen" })[selected]
   }`);
 }
+
+document.addEventListener("pointerdown", (event) => {
+  const toggle = document.querySelector("#camp-menu-toggle");
+  const menu = document.querySelector("#camp-menu");
+  if (!toggle || !menu || toggle.getAttribute("aria-expanded") !== "true") return;
+  if (event.target instanceof Node && (toggle.contains(event.target) || menu.contains(event.target))) return;
+  toggle.setAttribute("aria-expanded", "false");
+  menu.classList.remove("mobile-open");
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  const toggle = document.querySelector("#camp-menu-toggle");
+  const menu = document.querySelector("#camp-menu");
+  if (!toggle || !menu || toggle.getAttribute("aria-expanded") !== "true") return;
+  toggle.setAttribute("aria-expanded", "false");
+  menu.classList.remove("mobile-open");
+  toggle.focus();
+});
 
 async function navigateCampModule(campId, page, detailId = null) {
   navigateAppRoute(`camp/${encodeURIComponent(campId)}/${page}${detailId ? `/${encodeURIComponent(detailId)}` : ""}`);
@@ -2382,21 +2405,25 @@ async function renderCampRegistrations(campId) {
       </label>
       <button class="button" id="registration-sort-direction" type="button">Aufsteigend</button>
     </section>
-    <div class="table-wrap"><table><thead><tr><th>Name</th><th>Alter</th><th>Mitglied (Anmeldung)</th><th>Skill</th><th>Abzeichen</th><th>Shirt</th><th>Lieblingsposition</th><th>Gebühr</th><th>Anmeldedatum</th><th>Zahlung</th><th>Aktionen</th></tr></thead>
+    <div class="table-wrap camp-registration-table-wrap"><table class="camp-registration-roster"><thead><tr><th>Name</th><th>Alter</th><th>Mitglied (Anmeldung)</th><th>Skill</th><th>Abzeichen</th><th>Shirt</th><th>Lieblingsposition</th><th>Gebühr</th><th>Anmeldedatum</th><th>Zahlung</th><th>Aktionen</th></tr></thead>
       <tbody id="camp-registration-rows"></tbody></table></div>
     </section>`;
   wireCampMenu(campId, "participants");
     const registrationRows = document.querySelector("#camp-registration-rows");
     const updateRegistrationRows = () => {
       const rows = visibleRegistrations();
-      registrationRows.innerHTML = rows.length ? rows.map((row) => `<tr class="${row.status === "cancelled" ? "muted" : ""}">
-        <td>${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</td><td>${ageAtCampStart(row.birthDate)}</td>
-        <td>${row.isMemberAtRegistration ? "Ja" : "Nein"}</td><td>${row.skill}</td>
-        <td>${row.bestBadgeScore === null ? "–" : `${row.bestBadgeScore} · ${escapeHtml(row.bestBadgeLevel)}`}</td>
-        <td>${escapeHtml(row.shirtSize || "–")}</td><td>${escapeHtml(row.position || "–")}</td><td>${money(row.feeCents / 100)}</td>
-        <td>${date(String(row.registeredAt).slice(0, 10))}</td>
-        <td>${row.status === "cancelled" ? "Abgemeldet" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</td>
-        <td><div class="actions"><button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
+      registrationRows.innerHTML = rows.length ? rows.map((row) => `<tr class="camp-registration-row ${row.status === "cancelled" ? "muted" : ""}">
+        <td data-label="Name">${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</td>
+        <td data-label="Alter">${ageAtCampStart(row.birthDate)}</td>
+        <td data-label="Mitglied">${row.isMemberAtRegistration ? "Ja" : "Nein"}</td>
+        <td data-label="Skill">${row.skill}</td>
+        <td data-label="Abzeichen">${row.bestBadgeScore === null ? "–" : `${row.bestBadgeScore} · ${escapeHtml(row.bestBadgeLevel)}`}</td>
+        <td data-label="Shirt">${escapeHtml(row.shirtSize || "–")}</td>
+        <td data-label="Lieblingsposition">${escapeHtml(row.position || "–")}</td>
+        <td data-label="Gebühr">${money(row.feeCents / 100)}</td>
+        <td data-label="Anmeldedatum">${date(String(row.registeredAt).slice(0, 10))}</td>
+        <td data-label="Zahlung">${row.status === "cancelled" ? "Abgemeldet" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</td>
+        <td data-label="Aktionen"><div class="actions"><button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
           ${row.status === "registered" ? `<button class="button danger cancel-registration" data-id="${row.id}">Abmelden</button>` : `<button class="button danger delete-cancelled-registration" data-id="${row.id}">Anmeldung entfernen</button>`}</div></td>
       </tr>`).join("") : `<tr><td colspan="11">${result.registrations.length ? "Keine passenden Anmeldungen gefunden." : "Noch keine Anmeldungen für dieses Camp."}</td></tr>`;
       document.querySelectorAll(".edit-camp-registration").forEach((button) => button.addEventListener("click", () => {
@@ -2473,22 +2500,22 @@ async function renderCampAttendance(campId, selectedDate = null) {
         <article class="camp-metric"><span>Abwesenheit</span><strong>${result.summary.absentCount}</strong></article>
         <article class="camp-metric"><span>Abgemeldet</span><strong>${result.summary.checkedOutCount}</strong></article>
       </section>
-      ${result.participants.length ? `<div class="table-wrap"><table class="attendance-roster"><thead><tr>
+      ${result.participants.length ? `<div class="table-wrap attendance-table-wrap"><table class="attendance-roster"><thead><tr>
         <th>Kind</th><th>Notfalltelefon</th><th>Status</th><th>Letzter Eintrag</th><th>Aktion</th><th>Verlauf</th>
       </tr></thead><tbody>
         ${result.participants.map((person) => `<tr>
-          <td><strong>${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</strong></td>
-          <td>${escapeHtml(person.emergencyPhone || "–")}</td>
-          <td><span class="attendance-state attendance-state-${person.state}">${stateLabels[person.state]}</span></td>
-          <td>${person.lastRecordedAt ? `${eventLabels[person.lastEventType]} · ${dateTime(person.lastRecordedAt)}${person.lastReason ? `<br><span class="muted">${escapeHtml(person.lastReason)}</span>` : ""}` : "Noch kein Eintrag"}</td>
-          <td><div class="actions">
+          <td data-label="Kind"><strong>${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</strong></td>
+          <td data-label="Notfalltelefon">${escapeHtml(person.emergencyPhone || "–")}</td>
+          <td data-label="Status"><span class="attendance-state attendance-state-${person.state}">${stateLabels[person.state]}</span></td>
+          <td data-label="Letzter Eintrag">${person.lastRecordedAt ? `${eventLabels[person.lastEventType]} · ${dateTime(person.lastRecordedAt)}${person.lastReason ? `<br><span class="muted">${escapeHtml(person.lastReason)}</span>` : ""}` : "Noch kein Eintrag"}</td>
+          <td data-label="Aktion"><div class="actions">
             ${person.state === "present"
               ? `<button class="button" data-attendance-action="checkOut" data-registration-id="${person.registrationId}">Abmelden</button>
                  <button class="button" data-attendance-action="absence" data-registration-id="${person.registrationId}">Abwesenheit</button>`
               : `<button class="button primary" data-attendance-action="checkIn" data-registration-id="${person.registrationId}">${person.state === "expected" ? "Einchecken" : "Wieder einchecken"}</button>
                  ${person.state === "expected" ? `<button class="button" data-attendance-action="absence" data-registration-id="${person.registrationId}">Abwesenheit</button>` : ""}`}
           </div></td>
-          <td><button type="button" class="text-link attendance-history-toggle" data-registration-id="${person.registrationId}" aria-expanded="false">Verlauf (${person.events.length})</button></td>
+          <td data-label="Verlauf"><button type="button" class="text-link attendance-history-toggle" data-registration-id="${person.registrationId}" aria-expanded="false">Verlauf (${person.events.length})</button></td>
         </tr>
         <tr class="attendance-history-row" data-registration-id="${person.registrationId}" hidden><td colspan="6">
           <div class="attendance-history-panel">
