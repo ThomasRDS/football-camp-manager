@@ -389,6 +389,14 @@ const galleryImageInput = z.object({
   title: z.string().trim().min(1).max(120),
   isPublic: z.boolean()
 });
+const gallerySettingsInput = z.object({
+  isPublic: z.boolean(),
+  showOnHomepage: z.boolean(),
+  uploadEnabled: z.boolean()
+}).refine((settings) => !settings.showOnHomepage || settings.isPublic, {
+  message: "Die Galerie muss veröffentlicht sein, bevor sie auf der Camp-Startseite angezeigt werden kann.",
+  path: ["showOnHomepage"]
+});
 const publicGalleryUploadInput = z.object({
   title: z.string().trim().max(120).default("")
 });
@@ -1068,17 +1076,23 @@ export function createApplication(options: AppOptions): express.Express {
   app.get("/api/public/camps", (_request, response) => {
     const camps = db.prepare(`
       SELECT id, title, location, starts_on, ends_on,
-        CASE WHEN logo_file_id IS NOT NULL THEN '/api/public/camps/' || id || '/logo' ELSE NULL END AS logo_url
+        CASE WHEN logo_file_id IS NOT NULL THEN '/api/public/camps/' || id || '/logo' ELSE NULL END AS logo_url,
+        EXISTS(SELECT 1 FROM camp_gallery_settings settings
+          WHERE settings.camp_id = camps.id AND settings.is_public = 1 AND settings.show_on_homepage = 1)
+          AS gallery_visible
       FROM camps WHERE is_public = 1 ORDER BY starts_on, title
     `).all();
     response.json({ camps });
   });
 
   app.get("/api/public/tournaments", (_request, response) => {
-    const tournaments = db.prepare(`SELECT t.public_token AS token, t.name, t.system, t.start_date AS startDate,
+    const tournaments = db.prepare(`SELECT t.public_token AS token, t.camp_id AS campId,
+      t.name, t.system, t.start_date AS startDate,
       t.start_time AS startTime, t.event_location AS location, c.title AS campTitle
       FROM tournaments t LEFT JOIN camps c ON c.id = t.camp_id
-      WHERE t.is_public = 1 AND t.public_token IS NOT NULL ORDER BY t.start_date, t.name COLLATE NOCASE`)
+      WHERE t.is_public = 1 AND t.public_token IS NOT NULL
+        AND (t.camp_id IS NULL OR c.is_public = 1)
+      ORDER BY t.start_date, t.name COLLATE NOCASE`)
       .all();
     response.set("Cache-Control", "no-store").json({ tournaments });
   });
@@ -2252,7 +2266,9 @@ export function createApplication(options: AppOptions): express.Express {
 
   app.get("/api/public/camps/:campId/gallery", (request, response) => {
     const campId = routeId(request, "campId");
-    const camp = db.prepare("SELECT id, title FROM camps WHERE id = ? AND is_public = 1").get(campId) as
+    const camp = db.prepare(`SELECT c.id, c.title FROM camps c
+      JOIN camp_gallery_settings settings ON settings.camp_id = c.id
+      WHERE c.id = ? AND c.is_public = 1 AND settings.is_public = 1`).get(campId) as
       { id: string; title: string } | undefined;
     if (!camp) {
       response.status(404).json({ error: "Öffentliche Camp-Galerie nicht gefunden." });
@@ -2269,8 +2285,10 @@ export function createApplication(options: AppOptions): express.Express {
   app.get("/api/public/camps/:campId/gallery/upload", (request, response) => {
     const campId = routeId(request, "campId");
     const token = request.get("x-camp-upload-token") ?? "";
-    const settings = db.prepare("SELECT upload_token AS uploadToken FROM camp_gallery_settings WHERE camp_id = ?")
-      .get(campId) as { uploadToken: string } | undefined;
+    const settings = db.prepare(`SELECT upload_token AS uploadToken, is_public AS isPublic
+      FROM camp_gallery_settings
+      WHERE camp_id = ? AND upload_enabled = 1`)
+      .get(campId) as { uploadToken: string; isPublic: number } | undefined;
     if (!settings || !tokensMatch(token, settings.uploadToken)) {
       response.status(404).json({ error: "Dieser Camp-Upload-Link ist ungültig oder wurde widerrufen." });
       return;
@@ -2281,7 +2299,7 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(404).json({ error: "Camp nicht gefunden." });
       return;
     }
-    const images = camp.isPublic ? db.prepare(`SELECT id, title,
+    const images = camp.isPublic && settings.isPublic ? db.prepare(`SELECT id, title,
       '/api/public/camps/' || camp_id || '/gallery/' || id AS imageUrl
       FROM camp_gallery_images WHERE camp_id = ? AND is_public = 1 ORDER BY uploaded_at, id`).all(campId) : [];
     response.set("Cache-Control", "no-store").json({ camp, images });
@@ -2289,8 +2307,11 @@ export function createApplication(options: AppOptions): express.Express {
 
   app.get("/api/public/camps/:campId/gallery/:imageId", asyncRoute(async (request, response) => {
     const image = db.prepare(`SELECT gi.file_id AS fileId, gi.original_name AS originalName,
-      gi.mime_type AS mimeType FROM camp_gallery_images gi JOIN camps c ON c.id = gi.camp_id
-      WHERE gi.id = ? AND gi.camp_id = ? AND gi.is_public = 1 AND c.is_public = 1`)
+      gi.mime_type AS mimeType FROM camp_gallery_images gi
+      JOIN camps c ON c.id = gi.camp_id
+      JOIN camp_gallery_settings settings ON settings.camp_id = c.id
+      WHERE gi.id = ? AND gi.camp_id = ? AND gi.is_public = 1
+        AND c.is_public = 1 AND settings.is_public = 1`)
       .get(routeId(request, "imageId"), routeId(request, "campId")) as { fileId: string; originalName: string; mimeType: string } | undefined;
     if (!image) {
       response.status(404).json({ error: "Öffentliches Galeriebild nicht gefunden." });
@@ -2316,7 +2337,8 @@ export function createApplication(options: AppOptions): express.Express {
   app.post("/api/public/camps/:campId/gallery", publicGalleryUploadLimiter, requireCsrf, (request, response, next) => {
     const campId = routeId(request, "campId");
     const providedToken = request.get("x-camp-upload-token") ?? "";
-    const setting = db.prepare("SELECT upload_token AS uploadToken FROM camp_gallery_settings WHERE camp_id = ?")
+    const setting = db.prepare(`SELECT upload_token AS uploadToken FROM camp_gallery_settings
+      WHERE camp_id = ? AND upload_enabled = 1`)
       .get(campId) as { uploadToken: string } | undefined;
     if (!setting || !tokensMatch(providedToken, setting.uploadToken)) {
       response.status(404).json({ error: "Dieser Camp-Upload-Link ist ungültig oder wurde widerrufen." });
@@ -4390,6 +4412,11 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     const uploadToken = ensureGalleryUploadToken(db, campId);
+    const settings = db.prepare(`SELECT is_public AS isPublic, show_on_homepage AS showOnHomepage,
+      upload_enabled AS uploadEnabled FROM camp_gallery_settings WHERE camp_id = ?`).get(campId) as {
+        isPublic: number; showOnHomepage: number; uploadEnabled: number;
+      } | undefined;
+    if (!settings) throw new Error("Die Galerie-Einstellungen konnten nicht geladen werden.");
     const images = db.prepare(`SELECT id, original_name AS originalName, title,
       mime_type AS mimeType, size_bytes AS sizeBytes, is_public AS isPublic,
       uploaded_at AS uploadedAt,
@@ -4398,18 +4425,58 @@ export function createApplication(options: AppOptions): express.Express {
     response.set("Cache-Control", "no-store").json({
       camp,
       images,
-      uploadUrl: `/?gallery-upload=${encodeURIComponent(campId)}#${uploadToken}`,
-      publicGalleryUrl: `/?gallery=${encodeURIComponent(campId)}`
+      settings: {
+        isPublic: Boolean(settings.isPublic),
+        showOnHomepage: Boolean(settings.showOnHomepage),
+        uploadEnabled: Boolean(settings.uploadEnabled)
+      },
+      uploadUrl: settings.uploadEnabled ? `/?gallery-upload=${encodeURIComponent(campId)}#${uploadToken}` : null,
+      publicGalleryUrl: settings.isPublic && camp.isPublic ? `/?gallery=${encodeURIComponent(campId)}` : null
     });
   });
 
-  app.get("/api/camps/:campId/gallery/upload-qr.svg", requireAuth, asyncRoute(async (request, response) => {
+  app.put("/api/camps/:campId/gallery/settings", requireAuth, requireCsrf, (request, response) => {
     const campId = routeId(request, "campId");
+    const parsed = gallerySettingsInput.safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({ error: parsed.error.issues[0]?.message ?? "Ungültige Galerie-Einstellungen." });
+      return;
+    }
     if (!db.prepare("SELECT id FROM camps WHERE id = ?").get(campId)) {
       response.status(404).json({ error: "Camp nicht gefunden." });
       return;
     }
-    const uploadToken = ensureGalleryUploadToken(db, campId);
+    const oldToken = ensureGalleryUploadToken(db, campId);
+    const current = db.prepare("SELECT upload_enabled AS uploadEnabled FROM camp_gallery_settings WHERE camp_id = ?")
+      .get(campId) as { uploadEnabled: number } | undefined;
+    if (!current) throw new Error("Die Galerie-Einstellungen konnten nicht geladen werden.");
+    const uploadToken = current.uploadEnabled === Number(parsed.data.uploadEnabled)
+      ? oldToken
+      : randomBytes(32).toString("hex");
+    db.prepare(`UPDATE camp_gallery_settings SET is_public = ?, show_on_homepage = ?,
+      upload_enabled = ?, upload_token = ? WHERE camp_id = ?`)
+      .run(Number(parsed.data.isPublic), Number(parsed.data.showOnHomepage), Number(parsed.data.uploadEnabled),
+        uploadToken, campId);
+    response.json({ settings: parsed.data });
+  });
+
+  app.get("/api/camps/:campId/gallery/upload-qr.svg", requireAuth, asyncRoute(async (request, response) => {
+    const campId = routeId(request, "campId");
+    const setting = db.prepare(`SELECT upload_token AS uploadToken FROM camp_gallery_settings
+      WHERE camp_id = ? AND upload_enabled = 1`)
+      .get(campId) as { uploadToken: string } | undefined;
+    if (!setting) {
+      if (!db.prepare("SELECT id FROM camps WHERE id = ?").get(campId)) {
+        response.status(404).json({ error: "Camp nicht gefunden." });
+        return;
+      }
+      response.status(409).json({ error: "Der Gast-Upload-Link und QR-Code sind nicht aktiviert." });
+      return;
+    }
+    if (!db.prepare("SELECT id FROM camps WHERE id = ?").get(campId)) {
+      response.status(404).json({ error: "Camp nicht gefunden." });
+      return;
+    }
     const host = request.get("host");
     if (!host) {
       response.status(400).json({ error: "Die Anwendungsadresse konnte für den QR-Code nicht ermittelt werden." });
@@ -4417,7 +4484,7 @@ export function createApplication(options: AppOptions): express.Express {
     }
     const uploadUrl = new URL("/", `${request.protocol}://${host}`);
     uploadUrl.searchParams.set("gallery-upload", campId);
-    uploadUrl.hash = uploadToken;
+    uploadUrl.hash = setting.uploadToken;
     const svg = await QRCode.toString(uploadUrl.toString(), {
       type: "svg",
       errorCorrectionLevel: "M",
@@ -4433,8 +4500,14 @@ export function createApplication(options: AppOptions): express.Express {
 
   app.post("/api/camps/:campId/gallery/upload-link/rotate", requireAuth, requireCsrf, (request, response) => {
     const campId = routeId(request, "campId");
+    const setting = db.prepare("SELECT upload_enabled AS uploadEnabled FROM camp_gallery_settings WHERE camp_id = ?")
+      .get(campId) as { uploadEnabled: number } | undefined;
     if (!db.prepare("SELECT id FROM camps WHERE id = ?").get(campId)) {
       response.status(404).json({ error: "Camp nicht gefunden." });
+      return;
+    }
+    if (!setting?.uploadEnabled) {
+      response.status(409).json({ error: "Aktiviere zuerst den Gast-Upload-Link und QR-Code." });
       return;
     }
     const uploadToken = randomBytes(32).toString("hex");

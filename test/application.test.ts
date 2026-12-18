@@ -617,7 +617,18 @@ test("camp gallery supports public uploads, moderation, local QR codes, public s
   }).expect(201);
   const campId = created.body.camp.id as string;
   const galleryPath = `/api/camps/${campId}/gallery`;
-  const adminGallery = await agent.get(galleryPath).expect(200);
+  let adminGallery = await agent.get(galleryPath).expect(200);
+  assert.deepEqual(adminGallery.body.settings, { isPublic: false, showOnHomepage: false, uploadEnabled: false });
+  assert.equal(adminGallery.body.uploadUrl, null);
+  await agent.put(`/api/camps/${campId}/gallery/settings`).set("X-CSRF-Token", token).send({
+    isPublic: false, showOnHomepage: true, uploadEnabled: false
+  }).expect(400);
+  await request(app).get(`/api/public/camps/${campId}/gallery`).expect(404);
+  await agent.get(`/api/camps/${campId}/gallery/upload-qr.svg`).expect(409);
+  await agent.put(`/api/camps/${campId}/gallery/settings`).set("X-CSRF-Token", token).send({
+    isPublic: true, showOnHomepage: false, uploadEnabled: true
+  }).expect(200);
+  adminGallery = await agent.get(galleryPath).expect(200);
   const uploadUrl = new URL(adminGallery.body.uploadUrl, "http://localhost");
   const uploadToken = uploadUrl.hash.slice(1);
   assert.equal(uploadUrl.searchParams.get("gallery-upload"), campId);
@@ -671,6 +682,13 @@ test("camp gallery supports public uploads, moderation, local QR codes, public s
   const publicImage = await request(app).get(publicGallery.body.images[0].imageUrl).expect(200);
   assert.equal(publicImage.headers["content-type"], "image/png");
   assert.deepEqual(publicImage.body, png);
+  let publicCamp = await request(app).get("/api/public/camps").expect(200);
+  assert.equal(publicCamp.body.camps.find((camp: { id: string }) => camp.id === campId).gallery_visible, 0);
+  await agent.put(`/api/camps/${campId}/gallery/settings`).set("X-CSRF-Token", token).send({
+    isPublic: true, showOnHomepage: true, uploadEnabled: true
+  }).expect(200);
+  publicCamp = await request(app).get("/api/public/camps").expect(200);
+  assert.equal(publicCamp.body.camps.find((camp: { id: string }) => camp.id === campId).gallery_visible, 1);
 
   const rotated = await agent.post(`${galleryPath}/upload-link/rotate`).set("X-CSRF-Token", token)
     .send({}).expect(200);
@@ -691,6 +709,13 @@ test("camp gallery supports public uploads, moderation, local QR codes, public s
   await agent.delete(`${galleryPath}/${imageId}`).set("X-CSRF-Token", token).expect(204);
   assert.equal(existsSync(path.join(directory, "uploads", fileId)), false);
   assert.equal((await agent.get(galleryPath).expect(200)).body.uploadUrl.includes(rotatedToken), true);
+  await agent.put(`/api/camps/${campId}/gallery/settings`).set("X-CSRF-Token", token).send({
+    isPublic: true, showOnHomepage: true, uploadEnabled: false
+  }).expect(200);
+  assert.equal((await agent.get(galleryPath).expect(200)).body.uploadUrl, null);
+  await agent.get(`/api/camps/${campId}/gallery/upload-qr.svg`).expect(409);
+  await request(app).get(`/api/public/camps/${campId}/gallery/upload`)
+    .set("X-Camp-Upload-Token", rotatedToken).expect(404);
   await agent.delete(`/api/camps/${campId}`).set("X-CSRF-Token", token).expect(204);
   assert.equal(existsSync(path.join(directory, "uploads", secondFileId)), false);
   const privateCamp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
@@ -823,6 +848,17 @@ test("existing group sessions migrate the absent-participant option as disabled"
     .find((column) => column.name === "include_absent");
   assert.ok(option);
   assert.equal(option.dflt_value, "0");
+});
+
+test("existing gallery settings migrate to unpublished defaults", () => {
+  db.exec(`ALTER TABLE camp_gallery_settings DROP COLUMN is_public;
+    ALTER TABLE camp_gallery_settings DROP COLUMN show_on_homepage;
+    ALTER TABLE camp_gallery_settings DROP COLUMN upload_enabled;`);
+  initializeDatabase(db);
+  const columns = db.pragma("table_info(camp_gallery_settings)") as { name: string; dflt_value: string | null }[];
+  for (const name of ["is_public", "show_on_homepage", "upload_enabled"]) {
+    assert.equal(columns.find((column) => column.name === name)?.dflt_value, "0");
+  }
 });
 
 test("registration preserves member fee history and payment timestamps", async () => {
@@ -1546,7 +1582,7 @@ test("round-robin tournaments import saved groups, generate byes, calculate stan
     nonMemberFee: 100,
     dailyStart: "08:00",
     dailyEnd: "17:00",
-    isPublic: false
+    isPublic: true
   }).expect(201);
   const campId = camp.body.camp.id as string;
   const registrations: string[] = [];
@@ -1595,6 +1631,9 @@ test("round-robin tournaments import saved groups, generate byes, calculate stan
   await agent.put(`/api/camps/${campId}/tournaments/${tournamentId}/display-settings`).set("X-CSRF-Token", token)
     .send({ isPublic: true, showPlayerNames: false, organizerName: "Turniercamp" }).expect(200);
   detail = await agent.get(`/api/camps/${campId}/tournaments/${tournamentId}`).expect(200);
+  const listedCampTournament = await request(app).get("/api/public/tournaments").expect(200);
+  assert.equal(listedCampTournament.body.tournaments.find((item: { token: string }) =>
+    item.token === detail.body.publicToken).campId, campId);
   const campPublicView = await request(app).get(`/api/public/tournaments/${detail.body.publicToken}`).expect(200);
   assert.ok(campPublicView.body.tournament.teams.every((team: { players: string[] }) => team.players.length === 0));
   assert.ok(campPublicView.body.tournament.matches.every((match: { bracket: string }) => match.bracket === "league"));
@@ -1719,6 +1758,9 @@ test("standalone tournaments support local rosters, mixing, public QR access, an
   const enabled = await agent.put(`/api/tournaments/${tournamentId}/visibility`).set("X-CSRF-Token", token)
     .send({ isPublic: true }).expect(200);
   assert.ok(enabled.body.publicToken);
+  const listedStandalone = await request(app).get("/api/public/tournaments").expect(200);
+  assert.equal(listedStandalone.body.tournaments.find((item: { token: string }) =>
+    item.token === enabled.body.publicToken).campId, null);
   await agent.get(`/api/tournaments/${tournamentId}/public-qr.svg`).expect(200).expect("Content-Type", /image\/svg\+xml/);
   const publicView = await request(app).get(`/api/public/tournaments/${enabled.body.publicToken}`).expect(200);
   assert.equal(publicView.body.tournament.name, "Offenes Vereinsturnier");

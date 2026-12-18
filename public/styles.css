@@ -94,6 +94,12 @@ textarea { min-height: 90px; resize: vertical; }
 .app-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .55rem; margin-top: 1rem; }
 .app-dialog-password { font-family: ui-monospace, monospace; }
 .public-list { margin-top: 2rem; }
+.public-camp-tournaments { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--border); }
+.public-camp-tournaments h3 { margin: 0 0 .45rem; color: var(--green-dark); font-size: 1rem; }
+.public-camp-tournament { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .5rem 0; border-top: 1px solid #e8efe9; }
+.public-camp-tournament:first-of-type { border-top: 0; }
+.public-camp-tournament p { margin: .1rem 0 0; color: var(--muted); font-size: .88rem; }
+.public-camp-tournament .button { flex: 0 0 auto; }
 .public-registration { margin-top: 3.25rem; }
 .public-registration-toggle { margin-top: .25rem; }
 #public-registration-content { margin-top: 1.25rem; scroll-margin-top: 1rem; }

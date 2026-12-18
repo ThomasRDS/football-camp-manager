@@ -451,6 +451,14 @@ async function renderPublicHome() {
     api("/api/public/registration-camps")
   ]);
   const publicTournaments = publicTournamentResult.tournaments;
+  const tournamentsByCamp = new Map();
+  for (const tournament of publicTournaments) {
+    if (!tournament.campId) continue;
+    const campTournaments = tournamentsByCamp.get(tournament.campId) ?? [];
+    campTournaments.push(tournament);
+    tournamentsByCamp.set(tournament.campId, campTournaments);
+  }
+  const standaloneTournaments = publicTournaments.filter((tournament) => !tournament.campId);
   const registrationCampIds = new Set(registrationInfo.camps.map((camp) => camp.id));
   appRoot.innerHTML = `
     <section class="page-heading"><div><h1>TeamCamp</h1><p class="muted">Camps · Turniere · Events</p></div></section>
@@ -463,13 +471,22 @@ async function renderPublicHome() {
           <p>${date(camp.starts_on)} – ${date(camp.ends_on)}</p>
           <p>${escapeHtml(camp.location)}</p>
           <div class="actions">
-            <a class="button" href="/?gallery=${encodeURIComponent(camp.id)}">Camp-Galerie ansehen</a>
+            ${camp.gallery_visible ? `<a class="button" href="/?gallery=${encodeURIComponent(camp.id)}">Camp-Galerie ansehen</a>` : ""}
             ${registrationCampIds.has(camp.id) ? `<a class="button primary public-registration-link" href="#public-registration" data-camp-id="${camp.id}">Für dieses Camp anmelden</a>` : ""}
           </div>
+          ${(tournamentsByCamp.get(camp.id) ?? []).length ? `<section class="public-camp-tournaments">
+            <h3>Öffentliche Turniere</h3>
+            ${(tournamentsByCamp.get(camp.id) ?? []).map((tournament) => `
+              <article class="public-camp-tournament">
+                <div><strong>${escapeHtml(tournament.name)}</strong>
+                  <p>${date(tournament.startDate)} · ${escapeHtml(tournament.startTime)}${tournament.location ? ` · ${escapeHtml(tournament.location)}` : ""}</p></div>
+                <a class="button primary" href="/turnier/${encodeURIComponent(tournament.token)}">Spielplan</a>
+              </article>`).join("")}
+          </section>` : ""}
         </article>`).join("")}</div>` : `<div class="empty">Aktuell sind keine Camps öffentlich freigegeben.</div>`}
     </section>
-    <section class="public-list"><h2>Öffentliche Turniere</h2>
-      ${publicTournaments.length ? `<div class="grid">${publicTournaments.map((tournament) => `
+    <section class="public-list"><h2>Öffentliche Turniere außerhalb von Camps</h2>
+      ${standaloneTournaments.length ? `<div class="grid">${standaloneTournaments.map((tournament) => `
         <article class="card"><h3>${escapeHtml(tournament.name)}</h3>
           <p>${date(tournament.startDate)} · ${escapeHtml(tournament.startTime)}${tournament.location ? ` · ${escapeHtml(tournament.location)}` : ""}</p>
           <a class="button primary" href="/turnier/${encodeURIComponent(tournament.token)}">Spielplan und Ergebnisse</a>
@@ -3025,26 +3042,41 @@ async function renderCampGallery(campId) {
   activeCampId = campId;
   sessionStorage.setItem("activeCampId", campId);
   const gallery = await api(`/api/camps/${campId}/gallery`);
-  const absoluteUploadUrl = new URL(gallery.uploadUrl, window.location.origin).toString();
+  const absoluteUploadUrl = gallery.uploadUrl ? new URL(gallery.uploadUrl, window.location.origin).toString() : null;
   appRoot.innerHTML = `
     ${campMenuMarkup(camp, "gallery")}
     <section class="camp-content camp-module-content">
       <section class="page-heading"><div><h2>Camp-Galerie</h2>
         <p class="muted">Verwalte Bilder, veröffentliche freigegebene Motive und teile den Upload per QR-Code.</p></div>
-        ${gallery.camp.isPublic ? `<a class="button" href="${gallery.publicGalleryUrl}" target="_blank" rel="noopener noreferrer">Öffentliche Galerie ansehen</a>` : ""}
+        ${gallery.publicGalleryUrl ? `<a class="button" href="${gallery.publicGalleryUrl}" target="_blank" rel="noopener noreferrer">Öffentliche Galerie ansehen</a>` : ""}
       </section>
-      <section class="grid gallery-share">
-        <article class="panel"><h3>Öffentlicher Upload-Link</h3>
-          <p class="muted">Der Link erlaubt ausschließlich Bild-Uploads für dieses Camp. Hochgeladene Bilder sind zunächst nicht öffentlich und müssen von der Camp-Verwaltung freigegeben werden.</p>
+      <form class="panel gallery-publishing-settings" id="gallery-publishing-settings">
+        <h3>Galerie-Freigaben</h3>
+        <label class="check-field"><input id="gallery-published" type="checkbox" ${gallery.settings.isPublic ? "checked" : ""}>
+          Galerie veröffentlichen</label>
+        <p class="muted">Nur freigegebene Bilder sind dann über die öffentliche Galerie erreichbar.</p>
+        <div id="gallery-homepage-setting" ${gallery.settings.isPublic ? "" : "hidden"}>
+          <label class="check-field"><input id="gallery-show-homepage" type="checkbox"
+            ${gallery.settings.showOnHomepage ? "checked" : ""} ${gallery.settings.isPublic ? "" : "disabled"}>
+            Galerie im Camp-Kasten auf der Startseite anzeigen</label>
+        </div>
+        <label class="check-field gallery-upload-toggle"><input id="gallery-upload-enabled" type="checkbox" ${gallery.settings.uploadEnabled ? "checked" : ""}>
+          Gehashten Gast-Upload-Link und QR-Code aktivieren</label>
+        <p class="muted">Gäste können damit Bilder hochladen. Diese erscheinen erst nach deiner Freigabe in der Galerie.</p>
+        <div class="form-actions"><button class="button primary" type="submit">Freigaben speichern</button></div>
+      </form>
+      ${gallery.settings.uploadEnabled ? `<section class="grid gallery-share">
+        <article class="panel"><h3>Gast-Upload-Link</h3>
+          <p class="muted">Der geheime Link erlaubt ausschließlich Bild-Uploads für dieses Camp.</p>
           <label for="gallery-upload-url">Upload-Adresse</label><input id="gallery-upload-url" readonly value="${escapeHtml(absoluteUploadUrl)}">
           <div class="actions gallery-share-actions"><button class="button" type="button" id="copy-gallery-upload-url">Link kopieren</button>
             <button class="button danger" type="button" id="rotate-gallery-upload-token">Upload-Link erneuern</button></div>
         </article>
         <article class="panel gallery-qr-panel"><h3>QR-Code</h3>
-          <img class="gallery-qr" src="/api/camps/${campId}/gallery/upload-qr.svg" alt="QR-Code für öffentliche Bild-Uploads dieses Camps">
+          <img class="gallery-qr" src="/api/camps/${campId}/gallery/upload-qr.svg" alt="QR-Code für Gast-Uploads in der Camp-Galerie">
           <p class="muted">QR-Code scannen, Bild auswählen und hochladen.</p>
         </article>
-      </section>
+      </section>` : ""}
       ${!gallery.camp.isPublic ? `<p class="panel muted">Dieses Camp ist nicht öffentlich freigegeben. Veröffentlichte Bilder werden erst sichtbar, wenn das Camp öffentlich geschaltet ist.</p>` : ""}
       <form id="camp-gallery-upload" class="panel"><h3>Bild direkt hinzufügen</h3><p class="muted">JPEG, PNG oder GIF; maximal 8 MB. Bilder sind nach dem Upload standardmäßig nicht öffentlich.</p>
         <div class="form-grid"><div class="field"><label for="camp-gallery-title">Bildtitel</label><input id="camp-gallery-title" name="title" maxlength="120" required></div>
@@ -3069,13 +3101,36 @@ async function renderCampGallery(campId) {
         <img alt=""><p></p></dialog>
     </section>`;
   wireCampMenu(campId, "gallery");
-  document.querySelector("#copy-gallery-upload-url").addEventListener("click", async () => {
+  const galleryPublished = document.querySelector("#gallery-published");
+  const homepageSetting = document.querySelector("#gallery-homepage-setting");
+  const homepageCheckbox = document.querySelector("#gallery-show-homepage");
+  galleryPublished.addEventListener("change", () => {
+    homepageSetting.hidden = !galleryPublished.checked;
+    homepageCheckbox.disabled = !galleryPublished.checked;
+    if (!galleryPublished.checked) homepageCheckbox.checked = false;
+  });
+  document.querySelector("#gallery-publishing-settings").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await api(`/api/camps/${campId}/gallery/settings`, {
+        method: "PUT",
+        body: JSON.stringify({
+          isPublic: galleryPublished.checked,
+          showOnHomepage: galleryPublished.checked && homepageCheckbox.checked,
+          uploadEnabled: document.querySelector("#gallery-upload-enabled").checked
+        })
+      });
+      showNotice("Galerie-Freigaben gespeichert.");
+      await renderCampGallery(campId);
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelector("#copy-gallery-upload-url")?.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(absoluteUploadUrl);
       showNotice("Upload-Link kopiert.");
     } catch (error) { showNotice("Der Link konnte nicht in die Zwischenablage kopiert werden.", true); }
   });
-  document.querySelector("#rotate-gallery-upload-token").addEventListener("click", async () => {
+  document.querySelector("#rotate-gallery-upload-token")?.addEventListener("click", async () => {
     if (!await confirmDialog("Den bisherigen Upload-Link sofort ungültig machen und einen neuen QR-Code erstellen?")) return;
     try {
       await api(`/api/camps/${campId}/gallery/upload-link/rotate`, { method: "POST", body: "{}" });

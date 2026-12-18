@@ -359,7 +359,10 @@ export function initializeDatabase(db: Database.Database): void {
 
     CREATE TABLE IF NOT EXISTS camp_gallery_settings (
       camp_id TEXT PRIMARY KEY REFERENCES camps(id) ON DELETE CASCADE,
-      upload_token TEXT NOT NULL UNIQUE
+      upload_token TEXT NOT NULL UNIQUE,
+      is_public INTEGER NOT NULL DEFAULT 0 CHECK (is_public IN (0, 1)),
+      show_on_homepage INTEGER NOT NULL DEFAULT 0 CHECK (show_on_homepage IN (0, 1)),
+      upload_enabled INTEGER NOT NULL DEFAULT 0 CHECK (upload_enabled IN (0, 1))
     );
     INSERT OR IGNORE INTO camp_gallery_settings (camp_id, upload_token)
       SELECT id, lower(hex(randomblob(32))) FROM camps;
@@ -378,6 +381,7 @@ export function initializeDatabase(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS camp_gallery_images_public_idx
       ON camp_gallery_images(camp_id, is_public, uploaded_at DESC);
   `);
+  migrateCampGallerySettings(db);
   migrateGroupSessionOptions(db);
   migrateGroupSessionModes(db);
   migrateBadgeEventResults(db);
@@ -625,6 +629,19 @@ function migrateRegistrationPortal(db: Database.Database): void {
   ] as const) {
     if (!campaignColumns.some((existing) => existing.name === column)) {
       db.exec(`ALTER TABLE newsletter_campaigns ADD COLUMN ${column} ${definition}`);
+    }
+  }
+}
+
+function migrateCampGallerySettings(db: Database.Database): void {
+  const columns = db.pragma("table_info(camp_gallery_settings)") as { name: string }[];
+  for (const [column, definition] of [
+    ["is_public", "INTEGER NOT NULL DEFAULT 0 CHECK (is_public IN (0, 1))"],
+    ["show_on_homepage", "INTEGER NOT NULL DEFAULT 0 CHECK (show_on_homepage IN (0, 1))"],
+    ["upload_enabled", "INTEGER NOT NULL DEFAULT 0 CHECK (upload_enabled IN (0, 1))"]
+  ] as const) {
+    if (!columns.some((existing) => existing.name === column)) {
+      db.exec(`ALTER TABLE camp_gallery_settings ADD COLUMN ${column} ${definition}`);
     }
   }
 }
