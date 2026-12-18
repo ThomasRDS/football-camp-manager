@@ -816,6 +816,15 @@ test("SQLite records persist when the database is reopened", async () => {
   assert.equal(existsSync(databasePath), true);
 });
 
+test("existing group sessions migrate the absent-participant option as disabled", () => {
+  db.exec("ALTER TABLE group_sessions DROP COLUMN include_absent");
+  initializeDatabase(db);
+  const option = (db.pragma("table_info(group_sessions)") as { name: string; dflt_value: string | null }[])
+    .find((column) => column.name === "include_absent");
+  assert.ok(option);
+  assert.equal(option.dflt_value, "0");
+});
+
 test("registration preserves member fee history and payment timestamps", async () => {
   await signIn();
   const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
@@ -1006,6 +1015,46 @@ test("daily attendance records check-in, absence, check-out, re-entry, and limit
       temporarySkills: []
     }).expect(400);
   assert.match(preview.body.error, /eingecheckt/);
+  const allCandidates = await agent.get(`/api/camps/${campId}/groups?date=${dateValue}&includeAbsent=true`).expect(200);
+  assert.equal(allCandidates.body.participants.length, 2);
+  assert.deepEqual(allCandidates.body.participants.map((person: { isPresent: number }) => person.isPresent), [0, 1]);
+  const includeAbsentPreview = await agent.post(`/api/camps/${campId}/groups/preview`).set("X-CSRF-Token", token)
+    .send({
+      name: "Mit Abwesenden",
+      mode: "skill",
+      eventDate: dateValue,
+      teamCount: 2,
+      includeAbsent: true,
+      registrationIds,
+      temporarySkills: []
+    }).expect(200);
+  const savedWithAbsent = await agent.post(`/api/camps/${campId}/groups`).set("X-CSRF-Token", token).send({
+    name: "Mit Abwesenden",
+    mode: "skill",
+    eventDate: dateValue,
+    teamCount: 2,
+    includeAbsent: true,
+    teams: includeAbsentPreview.body.teams.map((team: { name: string; members: { registrationId: string }[] }) => ({
+      name: team.name,
+      members: team.members.map((member) => ({ registrationId: member.registrationId, temporarySkill: null }))
+    }))
+  }).expect(201);
+  assert.equal(savedWithAbsent.body.session.includeAbsent, true);
+  const reloadedWithAbsent = await agent.get(`/api/camps/${campId}/groups/${savedWithAbsent.body.session.id}`).expect(200);
+  assert.equal(reloadedWithAbsent.body.session.includeAbsent, true);
+  const updatedWithAbsent = await agent.put(`/api/camps/${campId}/groups/${savedWithAbsent.body.session.id}`)
+    .set("X-CSRF-Token", token).send({
+      name: "Mit Abwesenden aktualisiert",
+      mode: "skill",
+      eventDate: dateValue,
+      teamCount: 2,
+      includeAbsent: true,
+      teams: reloadedWithAbsent.body.teams.map((team: { name: string; members: { registrationId: string }[] }) => ({
+        name: team.name,
+        members: team.members.map((member) => ({ registrationId: member.registrationId, temporarySkill: null }))
+      }))
+    }).expect(200);
+  assert.equal(updatedWithAbsent.body.session.includeAbsent, true);
 
   await agent.post(`/api/camps/${campId}/attendance/${dateValue}/${registrationIds[0]}`)
     .set("X-CSRF-Token", token).send({ action: "checkIn" }).expect(201);
@@ -2730,6 +2779,7 @@ test("group previews snake-draft selected participants and sessions persist edit
   assert.equal(list.body.sessions[0].memberCount, 4);
   assert.equal(list.body.participants.length, 4);
   const loaded = await agent.get(`/api/camps/${campId}/groups/${sessionId}`).expect(200);
+  assert.equal(loaded.body.session.includeAbsent, false);
   assert.deepEqual(loaded.body.teams.map((team: { members: { registrationId: string }[] }) =>
     team.members.map((member) => member.registrationId)), payload.teams.map((team: { members: { registrationId: string }[] }) =>
     team.members.map((member) => member.registrationId)));

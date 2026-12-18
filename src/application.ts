@@ -75,6 +75,7 @@ const groupPreviewInput = z.object({
   mode: groupModeSchema,
   eventDate: z.string().regex(datePattern).refine(isRealDate, "Bitte ein gültiges Datum eingeben."),
   teamCount: z.number().int().min(2).max(16),
+  includeAbsent: z.boolean().default(false),
   registrationIds: z.array(z.string().uuid()).min(1).max(300),
   temporarySkills: z.array(z.object({
     registrationId: z.string().uuid(),
@@ -92,6 +93,7 @@ const groupSaveInput = z.object({
   mode: groupModeSchema,
   eventDate: z.string().regex(datePattern).refine(isRealDate, "Bitte ein gültiges Datum eingeben."),
   teamCount: z.number().int().min(2).max(16),
+  includeAbsent: z.boolean().default(false),
   teams: z.array(z.object({
     name: z.string().trim().min(1).max(80),
     members: z.array(z.object({
@@ -3373,7 +3375,8 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(400).json({ error: "Das Gruppierungsdatum muss innerhalb des Camp-Zeitraums liegen." });
       return;
     }
-    const participants = listActiveGroupCandidates(db, campId, dateValue);
+    const includeAbsent = request.query.includeAbsent === "true";
+    const participants = listActiveGroupCandidates(db, campId, dateValue, includeAbsent);
     response.json({ date: dateValue, sessions, participants });
   });
 
@@ -3391,9 +3394,15 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     const requestedSkills = new Map(parsed.data.temporarySkills.map((entry) => [entry.registrationId, entry.skill]));
-    const candidates = getActiveGroupCandidates(db, campId, parsed.data.registrationIds, parsed.data.eventDate);
+    const candidates = getActiveGroupCandidates(
+      db, campId, parsed.data.registrationIds, parsed.data.eventDate, parsed.data.includeAbsent
+    );
     if (candidates.length !== parsed.data.registrationIds.length) {
-      response.status(400).json({ error: "Alle ausgewählten Personen müssen am Gruppierungstag für dieses Camp aktiv angemeldet und eingecheckt sein." });
+      response.status(400).json({
+        error: parsed.data.includeAbsent
+          ? "Alle ausgewählten Personen müssen für dieses Camp aktiv angemeldet sein."
+          : "Alle ausgewählten Personen müssen am Gruppierungstag für dieses Camp aktiv angemeldet und eingecheckt sein."
+      });
       return;
     }
     const assignments = snakeDraft(
@@ -3411,6 +3420,7 @@ export function createApplication(options: AppOptions): express.Express {
       mode: parsed.data.mode,
       eventDate: parsed.data.eventDate,
       teamCount: parsed.data.teamCount,
+      includeAbsent: parsed.data.includeAbsent,
       teams: buildGroupTeamDtos(assignments, parsed.data.teamCount)
     });
   });
@@ -3422,13 +3432,19 @@ export function createApplication(options: AppOptions): express.Express {
   app.get("/api/camps/:id/groups/:sessionId", requireAuth, (request, response) => {
     const campId = routeId(request, "id");
     const sessionId = routeId(request, "sessionId");
-    const groupSession = db.prepare(`SELECT id, name, mode, event_date AS eventDate, team_count AS teamCount
-      FROM group_sessions WHERE id = ? AND camp_id = ?`).get(sessionId, campId);
+    const groupSession = db.prepare(`SELECT id, name, mode, event_date AS eventDate, team_count AS teamCount,
+      include_absent AS includeAbsent
+      FROM group_sessions WHERE id = ? AND camp_id = ?`).get(sessionId, campId) as {
+        id: string; name: string; mode: string; eventDate: string; teamCount: number; includeAbsent: number;
+      } | undefined;
     if (!groupSession) {
       response.status(404).json({ error: "Gruppierungssitzung nicht gefunden." });
       return;
     }
-    response.json({ session: groupSession, teams: loadGroupTeams(db, sessionId) });
+    response.json({
+      session: { ...groupSession, includeAbsent: Boolean(groupSession.includeAbsent) },
+      teams: loadGroupTeams(db, sessionId)
+    });
   });
 
   app.put("/api/camps/:id/groups/:sessionId", requireAuth, requireCsrf, (request, response) => {
@@ -5541,16 +5557,20 @@ function dfbScoreColumns(scores: number[]): number[] {
   return [scores[0] ?? 0, scores[1] ?? 0, scores[2] ?? 0, scores[3] ?? 0, scores[4] ?? 0];
 }
 
-function listActiveGroupCandidates(db: Database.Database, campId: string, eventDate: string) {
+function listActiveGroupCandidates(db: Database.Database, campId: string, eventDate: string, includeAbsent = false) {
   return db.prepare(`SELECT r.id AS registrationId, p.id AS participantId,
     p.first_name AS firstName, p.last_name AS lastName, p.birth_date AS birthDate,
-    r.skill, r.shirt_size AS shirtSize, r.position
+    r.skill, r.shirt_size AS shirtSize, r.position,
+    CASE WHEN (SELECT event_type FROM camp_attendance_events event
+      WHERE event.registration_id = r.id AND event.attendance_date = ?
+      ORDER BY event.recorded_at DESC, event.id DESC LIMIT 1) = 'check_in' THEN 1 ELSE 0 END AS isPresent
     FROM registrations r JOIN participants p ON p.id = r.participant_id
     WHERE r.camp_id = ? AND r.status = 'registered'
-      AND (SELECT event_type FROM camp_attendance_events event
+      AND (? = 1 OR (SELECT event_type FROM camp_attendance_events event
         WHERE event.registration_id = r.id AND event.attendance_date = ?
-        ORDER BY event.recorded_at DESC, event.id DESC LIMIT 1) = 'check_in'
-    ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`).all(campId, eventDate);
+        ORDER BY event.recorded_at DESC, event.id DESC LIMIT 1) = 'check_in')
+    ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`)
+    .all(eventDate, campId, Number(includeAbsent), eventDate);
 }
 
 interface GroupCandidateRow {
@@ -5563,7 +5583,13 @@ interface GroupCandidateRow {
   temporarySkill: number | null;
 }
 
-function getActiveGroupCandidates(db: Database.Database, campId: string, registrationIds: string[], eventDate: string): GroupCandidateRow[] {
+function getActiveGroupCandidates(
+  db: Database.Database,
+  campId: string,
+  registrationIds: string[],
+  eventDate: string,
+  includeAbsent = false
+): GroupCandidateRow[] {
   if (registrationIds.length === 0) return [];
   const placeholders = registrationIds.map(() => "?").join(", ");
   return db.prepare(`SELECT r.id AS registrationId, p.id AS participantId,
@@ -5571,10 +5597,10 @@ function getActiveGroupCandidates(db: Database.Database, campId: string, registr
     r.skill, NULL AS temporarySkill
     FROM registrations r JOIN participants p ON p.id = r.participant_id
     WHERE r.camp_id = ? AND r.status = 'registered' AND r.id IN (${placeholders})
-      AND (SELECT event_type FROM camp_attendance_events event
+      AND (? = 1 OR (SELECT event_type FROM camp_attendance_events event
         WHERE event.registration_id = r.id AND event.attendance_date = ?
-        ORDER BY event.recorded_at DESC, event.id DESC LIMIT 1) = 'check_in'`)
-    .all(campId, ...registrationIds, eventDate) as GroupCandidateRow[];
+        ORDER BY event.recorded_at DESC, event.id DESC LIMIT 1) = 'check_in')`)
+    .all(campId, ...registrationIds, Number(includeAbsent), eventDate) as GroupCandidateRow[];
 }
 
 function buildGroupTeamDtos(assignments: ReturnType<typeof snakeDraft>, teamCount: number) {
@@ -6775,9 +6801,15 @@ function saveGroupSession(
   }
   const registrationIds = parsed.data.teams.flatMap((team) => team.members.map((member) => member.registrationId));
   if (registrationIds.length > 0) {
-    const active = getActiveGroupCandidates(db, campId, [...new Set(registrationIds)], parsed.data.eventDate);
+    const active = getActiveGroupCandidates(
+      db, campId, [...new Set(registrationIds)], parsed.data.eventDate, parsed.data.includeAbsent
+    );
     if (active.length !== registrationIds.length) {
-      response.status(400).json({ error: "Jede Person muss am Gruppierungstag aktiv angemeldet und eingecheckt sein." });
+      response.status(400).json({
+        error: parsed.data.includeAbsent
+          ? "Jede Person muss für dieses Camp aktiv angemeldet sein."
+          : "Jede Person muss am Gruppierungstag aktiv angemeldet und eingecheckt sein."
+      });
       return;
     }
   }
@@ -6794,13 +6826,16 @@ function saveGroupSession(
   const id = sessionId ?? randomUUID();
   const save = db.transaction(() => {
     if (sessionId) {
-      db.prepare(`UPDATE group_sessions SET name = ?, mode = ?, event_date = ?, team_count = ?,
+      db.prepare(`UPDATE group_sessions SET name = ?, mode = ?, event_date = ?, team_count = ?, include_absent = ?,
         updated_at = CURRENT_TIMESTAMP WHERE id = ? AND camp_id = ?`)
-        .run(parsed.data.name, parsed.data.mode, parsed.data.eventDate, parsed.data.teamCount, id, campId);
+        .run(parsed.data.name, parsed.data.mode, parsed.data.eventDate, parsed.data.teamCount,
+          Number(parsed.data.includeAbsent), id, campId);
       db.prepare("DELETE FROM group_teams WHERE session_id = ?").run(id);
     } else {
-      db.prepare("INSERT INTO group_sessions (id, camp_id, name, mode, event_date, team_count) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(id, campId, parsed.data.name, parsed.data.mode, parsed.data.eventDate, parsed.data.teamCount);
+      db.prepare(`INSERT INTO group_sessions
+        (id, camp_id, name, mode, event_date, team_count, include_absent) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, campId, parsed.data.name, parsed.data.mode, parsed.data.eventDate, parsed.data.teamCount,
+          Number(parsed.data.includeAbsent));
     }
     const insertTeam = db.prepare("INSERT INTO group_teams (id, session_id, name, team_order) VALUES (?, ?, ?, ?)");
     const insertMember = db.prepare(`INSERT INTO group_members
@@ -6815,8 +6850,12 @@ function saveGroupSession(
     });
   });
   save();
+  const savedSession = db.prepare(`SELECT id, name, mode, event_date AS eventDate, team_count AS teamCount,
+    include_absent AS includeAbsent FROM group_sessions WHERE id = ?`).get(id) as {
+      id: string; name: string; mode: string; eventDate: string; teamCount: number; includeAbsent: number;
+    };
   response.status(sessionId ? 200 : 201).json({
-    session: db.prepare("SELECT id, name, mode, event_date AS eventDate, team_count AS teamCount FROM group_sessions WHERE id = ?").get(id),
+    session: { ...savedSession, includeAbsent: Boolean(savedSession.includeAbsent) },
     teams: loadGroupTeams(db, id)
   });
 }

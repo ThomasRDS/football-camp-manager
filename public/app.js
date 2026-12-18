@@ -353,6 +353,7 @@ function renderCurrentLeagueStandings(tournament) {
 
 function setNav() {
   const brand = document.querySelector(".brand");
+  document.querySelector(".topbar")?.classList.toggle("camp-active", Boolean(activeCampId));
   if (brand) brand.href = currentUser ? (activeCampId ? `#camp/${encodeURIComponent(activeCampId)}/overview` : "#dashboard") : "/";
   nav.innerHTML = currentUser
     ? `${activeCampId ? '<button type="button" id="nav-dashboard">Camp verlassen</button>' : '<button type="button" id="nav-dashboard">Dashboard</button><button type="button" id="nav-participants">Teilnehmer</button><button type="button" id="nav-registration-requests">Anfragen</button><button type="button" id="nav-standalone-tournaments">Turniere</button>'}${!activeCampId && currentUser.role === "admin" ? '<button type="button" id="nav-users">Benutzer</button><button type="button" id="nav-email">E-Mail & Newsletter</button>' : ""}<button type="button" id="nav-password">Passwort ändern</button><span class="nav-user">${escapeHtml(currentUser.username)}</span><button type="button" id="logout">Abmelden</button>`
@@ -1828,6 +1829,19 @@ function leaveCamp() {
   navigateAppRoute("dashboard");
 }
 
+const campMenuIcons = {
+  overview: '<svg viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>',
+  participants: '<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3.5 20v-1.5a5.5 5.5 0 0 1 11 0V20zM16 5.5a3 3 0 0 1 0 5.8M17 14a4 4 0 0 1 3.5 4v2h-4"/></svg>',
+  attendance: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-13 5 2 2 4-4"/></svg>',
+  schedule: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-12 4h3m-3 3h3"/><circle cx="16" cy="16" r="3"/><path d="M16 14v2l1 1"/></svg>',
+  groups: '<svg viewBox="0 0 24 24"><circle cx="8" cy="8" r="3"/><circle cx="17" cy="9" r="2.5"/><path d="M2.5 20v-1a5.5 5.5 0 0 1 11 0v1zm12 0v-1a4.5 4.5 0 0 1 7 0v1z"/></svg>',
+  badges: '<svg viewBox="0 0 24 24"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>',
+  training: '<svg viewBox="0 0 24 24"><path d="M12 6c-2-2-5-2-9-1v14c4-1 7-1 9 1m0-14c2-2 5-2 9-1v14c-4-1-7-1-9 1zm0 0v14"/></svg>',
+  gallery: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 15-5-5L5 20"/></svg>',
+  tournaments: '<svg viewBox="0 0 24 24"><path d="M8 4h8v5a4 4 0 0 1-8 0zm4 9v5m-4 3h8m-7-3h6M8 6H4v2a4 4 0 0 0 4 4m8-6h4v2a4 4 0 0 1-4 4"/></svg>',
+  finances: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M16 8.5a4 4 0 0 0-3-1.5 4.5 4.5 0 0 0 0 9 4 4 0 0 0 3-1.5M7 10h7m-7 4h7"/></svg>'
+};
+
 function campMenuMarkup(camp, selected) {
   const links = [
     ["overview", "Camp-Übersicht"],
@@ -1855,7 +1869,8 @@ function campMenuMarkup(camp, selected) {
     </button>
     <nav class="camp-menu" id="camp-menu" aria-label="Camp-Bereiche">
       ${links.map(([key, label]) => `<button type="button" class="camp-menu-item ${selected === key ? "selected" : ""}"
-        data-camp-page="${key}" ${selected === key ? 'aria-current="page"' : ""}>${label}</button>`).join("")}
+        data-camp-page="${key}" ${selected === key ? 'aria-current="page"' : ""}>
+        <span class="camp-menu-icon" aria-hidden="true">${campMenuIcons[key]}</span><span class="camp-menu-label">${label}</span></button>`).join("")}
     </nav>
   </section>`;
 }
@@ -3378,7 +3393,7 @@ function renderScheduleActivityForm(camp, from, activityDate, activity = null, c
   });
 }
 
-async function renderCampGroups(campId, sessionId = null, eventDate = null) {
+async function renderCampGroups(campId, sessionId = null, eventDate = null, includeAbsent = null, preservedRegistrationIds = null) {
   const camp = camps.find((item) => item.id === campId) ?? (await api(`/api/camps/${campId}`)).camp;
   activeCampId = campId;
   sessionStorage.setItem("activeCampId", campId);
@@ -3390,8 +3405,10 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null) {
     initialTeams = loaded.teams;
   }
   const selectedDate = eventDate ?? loadedSession?.eventDate ?? campDayOrStart(camp);
-  const result = await api(`/api/camps/${campId}/groups?date=${encodeURIComponent(selectedDate)}`);
-  const selectedIds = new Set((initialTeams ?? []).flatMap((team) => team.members.map((member) => member.registrationId)));
+  const includeAbsentCandidates = includeAbsent ?? Boolean(loadedSession?.includeAbsent);
+  const result = await api(`/api/camps/${campId}/groups?date=${encodeURIComponent(selectedDate)}&includeAbsent=${includeAbsentCandidates}`);
+  const selectedIds = new Set(preservedRegistrationIds
+    ?? (initialTeams ?? []).flatMap((team) => team.members.map((member) => member.registrationId)));
   const candidates = result.participants;
   const previewTeams = initialTeams ? structuredClone(initialTeams) : null;
   appRoot.innerHTML = `
@@ -3415,16 +3432,23 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null) {
           <div class="field"><label for="group-event-date">Relevantes Event-Datum</label><input id="group-event-date" type="date" min="${camp.startsOn}" max="${camp.endsOn}" required value="${selectedDate}"></div>
         </div>
         <section class="group-candidate-section">
-          <div class="group-section-heading"><div><h3>Teilnehmende auswählen <span class="group-selection-count" id="group-selection-count"></span></h3><p class="muted">Es werden nur für diesen Tag eingecheckte Kinder angezeigt. Temporäre Skills ändern nicht den dauerhaften Skill.</p></div>
+          <div class="group-section-heading"><div><h3>Teilnehmende auswählen <span class="group-selection-count" id="group-selection-count"></span></h3><p class="muted">Temporäre Skills ändern nicht den dauerhaften Skill.</p></div>
             <div class="actions"><button type="button" class="button" id="select-all-groups">Alle</button><button type="button" class="button" id="select-none-groups">Keine</button></div></div>
-          ${candidates.length ? `<div class="table-wrap group-candidates"><table><thead><tr><th>Teilnehmen</th><th>Name</th><th>Alter am Event</th><th>Dauerhafter Skill</th><th>Temporärer Skill</th></tr></thead><tbody>
+          <label class="check-field group-include-absent"><input id="group-include-absent" type="checkbox" ${includeAbsentCandidates ? "checked" : ""}>
+            Auch nicht eingecheckte Kinder in die Gruppenauswahl aufnehmen</label>
+          <p class="muted group-include-absent-help">Sie werden nicht automatisch ausgewählt. Inaktive Camp-Anmeldungen bleiben ausgeschlossen.</p>
+          ${candidates.length ? `<div class="table-wrap group-candidates"><table><thead><tr><th>Teilnehmen</th><th>Name</th><th>Anwesenheit</th><th>Alter am Event</th><th>Dauerhafter Skill</th><th>Temporärer Skill</th></tr></thead><tbody>
             ${candidates.map((person) => {
               const savedMember = (initialTeams ?? []).flatMap((team) => team.members).find((member) => member.registrationId === person.registrationId);
-              return `<tr><td><input class="group-select-person" type="checkbox" value="${person.registrationId}" ${initialTeams ? selectedIds.has(person.registrationId) ? "checked" : "" : "checked"} aria-label="${escapeHtml(person.firstName)} ${escapeHtml(person.lastName)} auswählen"></td>
+              const isSelected = preservedRegistrationIds !== null || initialTeams ? selectedIds.has(person.registrationId) : true;
+              return `<tr><td><input class="group-select-person" type="checkbox" value="${person.registrationId}" ${isSelected ? "checked" : ""} aria-label="${escapeHtml(person.firstName)} ${escapeHtml(person.lastName)} auswählen"></td>
                 <td>${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</td>
+                <td><span class="group-candidate-presence ${person.isPresent ? "present" : "absent"}">${person.isPresent ? "Eingecheckt" : "Nicht anwesend"}</span></td>
                 <td>${groupAge(person.birthDate, selectedDate)}</td><td>${person.skill}</td>
                 <td><input class="temporary-skill" type="number" min="1" max="10" step="1" value="${savedMember?.temporarySkill ?? person.skill}" aria-label="Temporärer Skill für ${escapeHtml(person.firstName)} ${escapeHtml(person.lastName)}"></td></tr>`;
-            }).join("")}</tbody></table></div>` : `<div class="empty">Für diesen Tag sind keine Kinder eingecheckt. Erfasse zuerst die Anwesenheit.</div>`}
+            }).join("")}</tbody></table></div>` : `<div class="empty">${includeAbsentCandidates
+              ? "Für dieses Camp sind keine aktiven Anmeldungen vorhanden."
+              : "Für diesen Tag sind keine Kinder eingecheckt. Aktiviere die Option oben, um auch andere aktive Anmeldungen auszuwählen."}</div>`}
         </section>
         <div class="form-actions">
           ${loadedSession ? `<button class="button" id="cancel-group-edit">Abbrechen</button>` : ""}
@@ -3440,8 +3464,17 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null) {
     </section>`;
   wireCampMenu(campId, "groups");
   document.querySelector("#group-event-date").addEventListener("change", (event) => {
-    if (event.currentTarget.value) renderCampGroups(campId, sessionId, event.currentTarget.value)
+    if (event.currentTarget.value) renderCampGroups(
+      campId, sessionId, event.currentTarget.value, includeAbsentCandidates,
+      [...document.querySelectorAll(".group-select-person:checked")].map((checkbox) => checkbox.value)
+    )
       .catch((error) => showNotice(error.message, true));
+  });
+  document.querySelector("#group-include-absent").addEventListener("change", (event) => {
+    renderCampGroups(
+      campId, sessionId, selectedDate, event.currentTarget.checked,
+      [...document.querySelectorAll(".group-select-person:checked")].map((checkbox) => checkbox.value)
+    ).catch((error) => showNotice(error.message, true));
   });
   const updateGroupSelectionCount = () => {
     const counter = document.querySelector("#group-selection-count");
@@ -3474,6 +3507,7 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null) {
           mode: document.querySelector("#group-mode").value,
           eventDate: document.querySelector("#group-event-date").value,
           teamCount: Number(document.querySelector("#group-team-count").value),
+          includeAbsent: includeAbsentCandidates,
           registrationIds,
           temporarySkills
         })
@@ -3481,6 +3515,7 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null) {
       renderGroupPreview(preview.teams, {
         campId,
         sessionId: loadedSession?.id ?? null,
+        includeAbsent: includeAbsentCandidates,
         onSaved: () => renderCampGroups(campId)
       });
     } catch (error) { showNotice(error.message, true); }
@@ -3496,11 +3531,17 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null) {
     } catch (error) { showNotice(error.message, true); }
   }));
   if (previewTeams) {
-    renderGroupPreview(previewTeams, {
-      campId,
-      sessionId: loadedSession.id,
-      onSaved: () => renderCampGroups(campId)
-    });
+    if (preservedRegistrationIds === null) {
+      renderGroupPreview(previewTeams, {
+        campId,
+        sessionId: loadedSession.id,
+        includeAbsent: includeAbsentCandidates,
+        onSaved: () => renderCampGroups(campId)
+      });
+    } else {
+      document.querySelector("#group-preview").innerHTML =
+        `<div class="panel empty">Die Auswahl wurde geändert. Erstelle eine neue Vorschau, bevor du diese Gruppierung speicherst.</div>`;
+    }
   }
 }
 
@@ -3918,6 +3959,7 @@ function renderGroupPreview(teams, options) {
       mode,
       eventDate,
       teamCount: teams.length,
+      includeAbsent: options.includeAbsent,
       teams: teams.map((team, index) => ({
         name: container.querySelectorAll(".group-team-name")[index].value.trim(),
         members: team.members.map((member) => ({

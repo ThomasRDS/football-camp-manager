@@ -169,6 +169,7 @@ export function initializeDatabase(db: Database.Database): void {
       mode TEXT NOT NULL CHECK (mode IN ('skill', 'temporarySkill', 'age', 'ageDescending', 'skillDescending', 'temporarySkillDescending', 'random')),
       event_date TEXT NOT NULL,
       team_count INTEGER NOT NULL CHECK (team_count BETWEEN 2 AND 16),
+      include_absent INTEGER NOT NULL DEFAULT 0 CHECK (include_absent IN (0, 1)),
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
@@ -377,6 +378,7 @@ export function initializeDatabase(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS camp_gallery_images_public_idx
       ON camp_gallery_images(camp_id, is_public, uploaded_at DESC);
   `);
+  migrateGroupSessionOptions(db);
   migrateGroupSessionModes(db);
   migrateBadgeEventResults(db);
   migrateRegistrationPortal(db);
@@ -627,6 +629,13 @@ function migrateRegistrationPortal(db: Database.Database): void {
   }
 }
 
+function migrateGroupSessionOptions(db: Database.Database): void {
+  const columns = db.pragma("table_info(group_sessions)") as { name: string }[];
+  if (!columns.some((column) => column.name === "include_absent")) {
+    db.exec("ALTER TABLE group_sessions ADD COLUMN include_absent INTEGER NOT NULL DEFAULT 0 CHECK (include_absent IN (0, 1))");
+  }
+}
+
 function migrateGroupSessionModes(db: Database.Database): void {
   const schema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'group_sessions'")
     .get() as { sql: string } | undefined;
@@ -640,11 +649,12 @@ function migrateGroupSessionModes(db: Database.Database): void {
         mode TEXT NOT NULL CHECK (mode IN ('skill', 'temporarySkill', 'age', 'ageDescending', 'skillDescending', 'temporarySkillDescending', 'random')),
         event_date TEXT NOT NULL,
         team_count INTEGER NOT NULL CHECK (team_count BETWEEN 2 AND 16),
+        include_absent INTEGER NOT NULL DEFAULT 0 CHECK (include_absent IN (0, 1)),
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
-      INSERT INTO group_sessions_new (id, camp_id, name, mode, event_date, team_count, created_at, updated_at)
-        SELECT id, camp_id, name, mode, event_date, team_count, created_at, updated_at FROM group_sessions;
+      INSERT INTO group_sessions_new (id, camp_id, name, mode, event_date, team_count, include_absent, created_at, updated_at)
+        SELECT id, camp_id, name, mode, event_date, team_count, include_absent, created_at, updated_at FROM group_sessions;
       DROP TABLE group_sessions;
       ALTER TABLE group_sessions_new RENAME TO group_sessions;
       CREATE INDEX IF NOT EXISTS group_sessions_camp_idx ON group_sessions(camp_id, updated_at DESC);

@@ -207,10 +207,13 @@ textarea { min-height: 90px; resize: vertical; }
 .camp-masthead-top p { margin: .3rem 0 0; color: var(--muted); }
 .camp-eyebrow { color: var(--green); font-size: .72rem; font-weight: 800; letter-spacing: .12em; }
 
-.camp-menu { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; padding: .5rem .85rem; border-top: 1px solid var(--border); background: #fff; }
-.camp-menu-item { padding: .62rem .9rem; border: 0; border-radius: .55rem; background: transparent; color: #405147; font-weight: 650; text-align: left; }
+.camp-menu { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: .2rem; align-items: stretch; padding: .5rem .85rem; border-top: 1px solid var(--border); background: #fff; }
+.camp-menu-item { display: flex; min-width: 0; flex-direction: column; align-items: center; justify-content: center; gap: .2rem; padding: .45rem .2rem; border: 0; border-radius: .55rem; background: transparent; color: #405147; font-size: .72rem; font-weight: 650; text-align: center; }
 .camp-menu-item:hover { background: #eef6f0; color: var(--green-dark); }
 .camp-menu-item.selected { background: #e3f2e8; color: var(--green-dark); box-shadow: inset 0 -2px 0 var(--green); }
+.camp-menu-icon { display: grid; height: 1.35rem; place-items: center; color: var(--green-dark); }
+.camp-menu-icon svg { width: 1.2rem; height: 1.2rem; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
+.camp-menu-label { display: block; max-width: 100%; overflow: hidden; font-size: .69rem; text-overflow: ellipsis; white-space: nowrap; }
 .camp-menu-toggle { display: none; }
 .camp-content { display: grid; gap: 1rem; }
 .camp-content > .page-heading { margin: 0; }
@@ -261,14 +264,21 @@ fieldset.field legend { padding: 0 .25rem; font-weight: 650; }
 .gallery-lightbox form { display: flex; justify-content: flex-end; }
 .gallery-lightbox img { display: block; max-width: 100%; max-height: 78vh; margin: .5rem auto; object-fit: contain; }
 .gallery-lightbox p { margin: .4rem; text-align: center; }
-.group-module { gap: 1rem; }
+.group-module { gap: 1rem; grid-template-columns: minmax(0, 1fr); }
+.group-module > * { min-width: 0; }
 .group-builder, .group-preview { padding: 1rem; }
 .group-candidate-section { margin-top: 1.15rem; }
 .group-candidate-section h3, .group-preview h3 { margin: 0 0 .2rem; font-size: 1.05rem; }
 .group-section-heading { display: flex; align-items: center; justify-content: space-between; gap: .8rem; margin-bottom: .7rem; }
 .group-section-heading p { margin: .15rem 0 0; }
+.group-include-absent { margin: .8rem 0 .1rem; }
+.group-include-absent input { flex: 0 0 auto; }
+.group-include-absent-help { margin: .1rem 0 .65rem 1.6rem; font-size: .84rem; }
 .group-candidates { max-height: 560px; overflow: auto; }
-.group-candidates table { min-width: 670px; }
+.group-candidates table { min-width: 760px; }
+.group-candidate-presence { display: inline-block; padding: .12rem .45rem; border-radius: 999px; font-size: .78rem; font-weight: 650; white-space: nowrap; }
+.group-candidate-presence.present { background: #e7f4eb; color: #216b3c; }
+.group-candidate-presence.absent { background: #fff3df; color: #825416; }
 .group-selection-count { font-size: .85rem; font-weight: 600; color: var(--green-dark); background: #e2f3e8; border-radius: 2rem; padding: .15rem .6rem; margin-left: .4rem; white-space: nowrap; }
 .group-candidates input[type="checkbox"] { width: 1.05rem; height: 1.05rem; }
 .group-candidates input[type="number"] { width: 5.25rem; }
@@ -345,6 +355,11 @@ fieldset.field legend { padding: 0 .25rem; font-weight: 650; }
 @media (max-width: 600px) {
   .topbar { padding: .8rem 1rem; align-items: flex-start; flex-direction: column; }
   .topbar nav { width: 100%; justify-content: flex-end; }
+  .topbar.camp-active { align-items: center; flex-direction: row; gap: .3rem; padding: .35rem .5rem; }
+  .topbar.camp-active .brand { display: none; }
+  .topbar.camp-active nav { width: 100%; min-width: 0; flex: 1 1 auto; flex-wrap: nowrap; justify-content: space-between; gap: .2rem; }
+  .topbar.camp-active nav button { min-width: 0; min-height: 2rem; padding: .25rem .28rem; font-size: .68rem; white-space: nowrap; }
+  .topbar.camp-active .nav-user { max-width: 4rem; flex: 0 1 4rem; overflow: hidden; padding: .3rem .1rem; color: var(--dark); font-size: .68rem; text-overflow: ellipsis; white-space: nowrap; }
   .container { width: min(100% - 1rem, 1120px); margin-top: 1.1rem; }
   .tournament-display-actions { align-items: flex-start; }
   .tournament-display-actions .button { flex: 1 1 100%; }
@@ -365,9 +380,11 @@ fieldset.field legend { padding: 0 .25rem; font-weight: 650; }
   .camp-menu-toggle[aria-expanded="true"] .hamburger-icon span:first-child { transform: translateY(6px) rotate(45deg); }
   .camp-menu-toggle[aria-expanded="true"] .hamburger-icon span:nth-child(2) { opacity: 0; }
   .camp-menu-toggle[aria-expanded="true"] .hamburger-icon span:last-child { transform: translateY(-6px) rotate(-45deg); }
-  .camp-menu { display: none; align-items: stretch; flex-direction: column; gap: .2rem; padding: .45rem; }
-  .camp-menu.mobile-open { display: flex; }
-  .camp-menu-item { width: 100%; padding: .8rem .85rem; }
+  .camp-menu { display: none; grid-template-columns: 1fr; align-items: stretch; gap: .2rem; padding: .45rem; }
+  .camp-menu.mobile-open { display: grid; }
+  .camp-menu-item { width: 100%; flex-direction: row; justify-content: flex-start; gap: .65rem; padding: .8rem .85rem; font-size: .88rem; text-align: left; }
+  .camp-menu-icon { width: 1.35rem; flex: 0 0 1.35rem; }
+  .camp-menu-label { font-size: .88rem; }
   .camp-menu-item.selected { box-shadow: inset 3px 0 0 var(--green); }
   .camp-module-content > .grid,
   .camp-module-content > .camp-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; }
@@ -715,6 +732,7 @@ body.beamer-mode {
 .beamer-empty { margin: auto; color: #c4d2e1; font-size: 1.5em; }
 
 @media (max-width: 900px) {
+  .camp-menu { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .public-tournament-content { grid-template-columns: 1fr; }
   .public-tournament-sidebar { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
   .public-match-filters { grid-template-columns: 1fr; }
@@ -735,6 +753,8 @@ body.beamer-mode {
   .brand { flex-basis: auto; }
   .brand img { width: min(250px, 72vw); height: 54px; }
   .topbar nav { justify-content: flex-start; }
+  .camp-menu { grid-template-columns: 1fr; }
+  .camp-menu-label { min-width: 0; }
   .site-footer { align-items: flex-start; flex-direction: column; padding: 1rem; }
   .site-footer nav { flex-wrap: wrap; }
   .app-dialog { padding: 1rem; }
