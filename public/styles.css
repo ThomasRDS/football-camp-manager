@@ -157,6 +157,8 @@ textarea { min-height: 90px; resize: vertical; }
 .attendance-history-row td { background: #f7faf8; }
 .attendance-history-panel { padding: .5rem .25rem; }
 .attendance-history-panel ol { padding-left: 1.2rem; min-width: 180px; margin: 0; }
+.camp-registration-cards,
+.attendance-person-cards { display: none; }
 .attendance-form > .button { justify-self: start; }
 .coach-checklist { display: flex; flex-wrap: wrap; gap: .4rem .8rem; margin-top: .35rem; }
 .coach-checklist .check-field { font-weight: 400; }
@@ -378,54 +380,58 @@ fieldset.field legend { padding: 0 .25rem; font-weight: 650; }
   .registration-list-controls { align-items: stretch; }
   .registration-list-controls > * { flex: 1 1 100%; min-width: 0; }
   .camp-registration-table-wrap,
-  .attendance-table-wrap { overflow: visible; border: 0; background: transparent; }
-  .camp-registration-roster,
-  .attendance-roster { display: block; width: 100%; min-width: 0; }
-  .camp-registration-roster thead,
-  .attendance-roster thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
+  .attendance-table-wrap { display: none; }
+  .camp-registration-cards,
+  .attendance-person-cards { display: grid; gap: .45rem; }
+  .camp-registration-card,
+  .attendance-person-card { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: .65rem; background: #fff; }
+  .camp-registration-card-cancelled { background: #f7f8f7; }
+  .camp-registration-card-summary,
+  .attendance-person-card-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .55rem;
+    min-height: 3.25rem;
+    padding: .7rem .8rem;
+    cursor: pointer;
+    list-style: none;
   }
-  .camp-registration-roster tbody,
-  .attendance-roster tbody { display: grid; gap: .55rem; }
-  .camp-registration-roster tbody > .camp-registration-row,
-  .attendance-roster tbody > tr:not(.attendance-history-row) {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: .25rem .55rem;
-    padding: .65rem;
-    border: 1px solid var(--border);
-    border-radius: .65rem;
-    background: white;
+  .camp-registration-card-summary::-webkit-details-marker,
+  .attendance-person-card-summary::-webkit-details-marker { display: none; }
+  .camp-registration-card-summary::after,
+  .attendance-person-card-summary::after {
+    width: .5rem;
+    height: .5rem;
+    flex: 0 0 auto;
+    border-right: 2px solid var(--green-dark);
+    border-bottom: 2px solid var(--green-dark);
+    content: "";
+    transform: translateY(-.12rem) rotate(45deg);
   }
-  .camp-registration-roster td,
-  .attendance-roster td { display: grid; align-content: start; gap: .08rem; min-width: 0; padding: .2rem .25rem; border: 0; overflow-wrap: anywhere; }
-  .camp-registration-roster td::before,
-  .attendance-roster td::before { content: attr(data-label); color: var(--muted); font-size: .7rem; font-weight: 650; line-height: 1.2; }
-  .camp-registration-roster td[data-label="Name"],
-  .attendance-roster td[data-label="Kind"] { grid-column: 1 / -1; padding-bottom: .35rem; font-size: 1.05rem; font-weight: 700; }
-  .camp-registration-roster td[data-label="Name"]::before,
-  .attendance-roster td[data-label="Kind"]::before { font-size: .72rem; }
-  .camp-registration-roster td[data-label="Aktionen"],
-  .attendance-roster td[data-label="Letzter Eintrag"],
-  .attendance-roster td[data-label="Aktion"],
-  .attendance-roster td[data-label="Verlauf"] { grid-column: 1 / -1; }
-  .camp-registration-roster td[data-label="Aktionen"] .actions,
-  .attendance-roster td[data-label="Aktion"] .actions { display: flex; }
-  .camp-registration-roster td[data-label="Aktionen"] .button,
-  .attendance-roster td[data-label="Aktion"] .button { flex: 1 1 8rem; min-height: 2.75rem; }
-  .camp-registration-roster tbody > tr:not(.camp-registration-row) { display: block; padding: .8rem; }
-  .camp-registration-roster tbody > tr:not(.camp-registration-row) td { display: block; }
-  .camp-registration-roster tbody > tr:not(.camp-registration-row) td::before,
-  .attendance-roster tr.attendance-history-row td::before { content: none; }
-  .attendance-roster tbody > tr.attendance-history-row { display: block; margin-top: -.5rem; padding: .55rem .75rem; border: 1px solid var(--border); border-radius: .55rem; background: #f7faf8; }
-  .attendance-roster tr.attendance-history-row[hidden] { display: none; }
-  .attendance-roster tr.attendance-history-row td { display: block; }
-  .attendance-roster tr.attendance-history-row td[colspan] { padding: 0; }
+  .camp-registration-card[open] > .camp-registration-card-summary::after,
+  .attendance-person-card[open] > .attendance-person-card-summary::after { transform: translateY(.12rem) rotate(225deg); }
+  .camp-registration-card-summary strong,
+  .attendance-person-card-summary strong { min-width: 0; overflow-wrap: anywhere; }
+  .camp-registration-card-summary span { flex: 0 1 auto; color: var(--muted); font-size: .78rem; text-align: right; }
+  .attendance-person-card-summary .attendance-state { flex: 0 1 auto; max-width: 9.5rem; white-space: normal; text-align: center; }
+  .camp-registration-card-details,
+  .attendance-person-card-details { display: grid; gap: .65rem; padding: .2rem .8rem .8rem; border-top: 1px solid #e8eee9; }
+  .camp-registration-card-details dl,
+  .attendance-person-card-details dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem .8rem; margin: 0; }
+  .camp-registration-card-details dl > div,
+  .attendance-person-card-details dl > div { min-width: 0; }
+  .camp-registration-card-details dt,
+  .attendance-person-card-details dt { color: var(--muted); font-size: .72rem; font-weight: 650; }
+  .camp-registration-card-details dd,
+  .attendance-person-card-details dd { margin: .1rem 0 0; overflow-wrap: anywhere; }
+  .camp-registration-card-details .actions,
+  .attendance-person-card-details > .actions { display: flex; }
+  .camp-registration-card-details .button,
+  .attendance-person-card-details > .actions .button { flex: 1 1 8rem; min-height: 2.75rem; }
+  .attendance-person-history { padding-top: .55rem; border-top: 1px solid var(--border); }
+  .attendance-person-history > summary { color: var(--green-dark); font-weight: 650; cursor: pointer; }
+  .attendance-person-history ol { margin-bottom: 0; padding-left: 1.25rem; }
   .group-section-heading { align-items: flex-start; flex-direction: column; }
   .group-team-heading { align-items: flex-start; flex-wrap: wrap; }
   .group-member { grid-template-columns: auto minmax(0, 1fr); }

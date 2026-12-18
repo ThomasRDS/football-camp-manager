@@ -2407,12 +2407,19 @@ async function renderCampRegistrations(campId) {
     </section>
     <div class="table-wrap camp-registration-table-wrap"><table class="camp-registration-roster"><thead><tr><th>Name</th><th>Alter</th><th>Mitglied (Anmeldung)</th><th>Skill</th><th>Abzeichen</th><th>Shirt</th><th>Lieblingsposition</th><th>Gebühr</th><th>Anmeldedatum</th><th>Zahlung</th><th>Aktionen</th></tr></thead>
       <tbody id="camp-registration-rows"></tbody></table></div>
+    <div id="camp-registration-cards" class="camp-registration-cards" aria-label="Camp-Anmeldungen"></div>
     </section>`;
   wireCampMenu(campId, "participants");
     const registrationRows = document.querySelector("#camp-registration-rows");
+    const registrationCards = document.querySelector("#camp-registration-cards");
+    const registrationActions = (row) => row.status === "registered"
+      ? `<button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
+         <button class="button danger cancel-registration" data-id="${row.id}">Abmelden</button>`
+      : `<button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
+         <button class="button danger delete-cancelled-registration" data-id="${row.id}">Anmeldung entfernen</button>`;
     const updateRegistrationRows = () => {
       const rows = visibleRegistrations();
-      registrationRows.innerHTML = rows.length ? rows.map((row) => `<tr class="camp-registration-row ${row.status === "cancelled" ? "muted" : ""}">
+      registrationRows.innerHTML = rows.length ? rows.map((row) => `<tr class="${row.status === "cancelled" ? "muted" : ""}">
         <td data-label="Name">${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</td>
         <td data-label="Alter">${ageAtCampStart(row.birthDate)}</td>
         <td data-label="Mitglied">${row.isMemberAtRegistration ? "Ja" : "Nein"}</td>
@@ -2423,9 +2430,31 @@ async function renderCampRegistrations(campId) {
         <td data-label="Gebühr">${money(row.feeCents / 100)}</td>
         <td data-label="Anmeldedatum">${date(String(row.registeredAt).slice(0, 10))}</td>
         <td data-label="Zahlung">${row.status === "cancelled" ? "Abgemeldet" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</td>
-        <td data-label="Aktionen"><div class="actions"><button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
-          ${row.status === "registered" ? `<button class="button danger cancel-registration" data-id="${row.id}">Abmelden</button>` : `<button class="button danger delete-cancelled-registration" data-id="${row.id}">Anmeldung entfernen</button>`}</div></td>
+        <td data-label="Aktionen"><div class="actions">${registrationActions(row)}</div></td>
       </tr>`).join("") : `<tr><td colspan="11">${result.registrations.length ? "Keine passenden Anmeldungen gefunden." : "Noch keine Anmeldungen für dieses Camp."}</td></tr>`;
+      registrationCards.innerHTML = rows.length ? rows.map((row) => {
+        const paymentLabel = row.status === "cancelled" ? "Abgemeldet"
+          : row.paymentStatus === "paid" ? "Bezahlt" : "Beitrag offen";
+        return `<details class="camp-registration-card${row.status === "cancelled" ? " camp-registration-card-cancelled" : ""}">
+          <summary class="camp-registration-card-summary">
+            <strong>${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</strong>
+            <span>${ageAtCampStart(row.birthDate)} Jahre · ${paymentLabel}</span>
+          </summary>
+          <div class="camp-registration-card-details">
+            <dl>
+              <div><dt>Mitglied (Anmeldung)</dt><dd>${row.isMemberAtRegistration ? "Ja" : "Nein"}</dd></div>
+              <div><dt>Skill</dt><dd>${row.skill}</dd></div>
+              <div><dt>Abzeichen</dt><dd>${row.bestBadgeScore === null ? "–" : `${row.bestBadgeScore} · ${escapeHtml(row.bestBadgeLevel)}`}</dd></div>
+              <div><dt>Trikot</dt><dd>${escapeHtml(row.shirtSize || "–")}</dd></div>
+              <div><dt>Lieblingsposition</dt><dd>${escapeHtml(row.position || "–")}</dd></div>
+              <div><dt>Gebühr</dt><dd>${money(row.feeCents / 100)}</dd></div>
+              <div><dt>Anmeldedatum</dt><dd>${date(String(row.registeredAt).slice(0, 10))}</dd></div>
+              <div><dt>Zahlung</dt><dd>${row.status === "cancelled" ? "Abgemeldet" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</dd></div>
+            </dl>
+            <div class="actions">${registrationActions(row)}</div>
+          </div>
+        </details>`;
+      }).join("") : `<div class="panel empty">${result.registrations.length ? "Keine passenden Anmeldungen gefunden." : "Noch keine Anmeldungen für dieses Camp."}</div>`;
       document.querySelectorAll(".edit-camp-registration").forEach((button) => button.addEventListener("click", () => {
         const registration = result.registrations.find((row) => row.id === button.dataset.id);
         renderRegistrationEditor(registration, () => renderCampRegistrations(campId));
@@ -2484,6 +2513,17 @@ async function renderCampAttendance(campId, selectedDate = null) {
     checked_out: "Abgemeldet"
   };
   const eventLabels = { check_in: "Eingecheckt", check_out: "Abgemeldet", absence: "Abwesenheit erfasst" };
+  const attendanceActionMarkup = (person) => person.state === "present"
+    ? `<button class="button" data-attendance-action="checkOut" data-registration-id="${person.registrationId}">Abmelden</button>
+       <button class="button" data-attendance-action="absence" data-registration-id="${person.registrationId}">Abwesenheit</button>`
+    : `<button class="button primary" data-attendance-action="checkIn" data-registration-id="${person.registrationId}">${person.state === "expected" ? "Einchecken" : "Wieder einchecken"}</button>
+       ${person.state === "expected" ? `<button class="button" data-attendance-action="absence" data-registration-id="${person.registrationId}">Abwesenheit</button>` : ""}`;
+  const lastAttendanceMarkup = (person) => person.lastRecordedAt
+    ? `${eventLabels[person.lastEventType]} · ${dateTime(person.lastRecordedAt)}${person.lastReason ? `<br><span class="muted">${escapeHtml(person.lastReason)}</span>` : ""}`
+    : "Noch kein Eintrag";
+  const attendanceHistoryMarkup = (person) => person.events.length
+    ? `<ol>${person.events.map((entry) => `<li>${eventLabels[entry.type]} · ${dateTime(entry.recordedAt)}${entry.reason ? ` — ${escapeHtml(entry.reason)}` : ""}</li>`).join("")}</ol>`
+    : `<p class="muted">Noch keine Ereignisse.</p>`;
   appRoot.innerHTML = `
     ${campMenuMarkup(camp, "attendance")}
     <section class="camp-content camp-module-content">
@@ -2507,22 +2547,35 @@ async function renderCampAttendance(campId, selectedDate = null) {
           <td data-label="Kind"><strong>${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</strong></td>
           <td data-label="Notfalltelefon">${escapeHtml(person.emergencyPhone || "–")}</td>
           <td data-label="Status"><span class="attendance-state attendance-state-${person.state}">${stateLabels[person.state]}</span></td>
-          <td data-label="Letzter Eintrag">${person.lastRecordedAt ? `${eventLabels[person.lastEventType]} · ${dateTime(person.lastRecordedAt)}${person.lastReason ? `<br><span class="muted">${escapeHtml(person.lastReason)}</span>` : ""}` : "Noch kein Eintrag"}</td>
-          <td data-label="Aktion"><div class="actions">
-            ${person.state === "present"
-              ? `<button class="button" data-attendance-action="checkOut" data-registration-id="${person.registrationId}">Abmelden</button>
-                 <button class="button" data-attendance-action="absence" data-registration-id="${person.registrationId}">Abwesenheit</button>`
-              : `<button class="button primary" data-attendance-action="checkIn" data-registration-id="${person.registrationId}">${person.state === "expected" ? "Einchecken" : "Wieder einchecken"}</button>
-                 ${person.state === "expected" ? `<button class="button" data-attendance-action="absence" data-registration-id="${person.registrationId}">Abwesenheit</button>` : ""}`}
-          </div></td>
+          <td data-label="Letzter Eintrag">${lastAttendanceMarkup(person)}</td>
+          <td data-label="Aktion"><div class="actions">${attendanceActionMarkup(person)}</div></td>
           <td data-label="Verlauf"><button type="button" class="text-link attendance-history-toggle" data-registration-id="${person.registrationId}" aria-expanded="false">Verlauf (${person.events.length})</button></td>
         </tr>
         <tr class="attendance-history-row" data-registration-id="${person.registrationId}" hidden><td colspan="6">
           <div class="attendance-history-panel">
-            ${person.events.length ? `<ol>${person.events.map((entry) => `<li>${eventLabels[entry.type]} · ${dateTime(entry.recordedAt)}${entry.reason ? ` — ${escapeHtml(entry.reason)}` : ""}</li>`).join("")}</ol>` : `<p class="muted">Noch keine Ereignisse.</p>`}
+            ${attendanceHistoryMarkup(person)}
           </div>
         </td></tr>`).join("")}
-      </tbody></table></div>` : `<div class="panel empty">Für diesen Tag sind keine aktiven Teilnehmenden angemeldet.</div>`}
+      </tbody></table></div>
+      <div class="attendance-person-cards" aria-label="Anwesenheit pro Kind">
+        ${result.participants.map((person) => `<details class="attendance-person-card">
+          <summary class="attendance-person-card-summary">
+            <strong>${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</strong>
+            <span class="attendance-state attendance-state-${person.state}">${stateLabels[person.state]}</span>
+          </summary>
+          <div class="attendance-person-card-details">
+            <dl>
+              <div><dt>Notfalltelefon</dt><dd>${escapeHtml(person.emergencyPhone || "–")}</dd></div>
+              <div><dt>Letzter Eintrag</dt><dd>${lastAttendanceMarkup(person)}</dd></div>
+            </dl>
+            <div class="actions">${attendanceActionMarkup(person)}</div>
+            <details class="attendance-person-history">
+              <summary>Verlauf (${person.events.length})</summary>
+              ${attendanceHistoryMarkup(person)}
+            </details>
+          </div>
+        </details>`).join("")}
+      </div>` : `<div class="panel empty">Für diesen Tag sind keine aktiven Teilnehmenden angemeldet.</div>`}
     </section>`;
   wireCampMenu(campId, "attendance");
   document.querySelectorAll(".attendance-history-toggle").forEach((button) => button.addEventListener("click", () => {
