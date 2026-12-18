@@ -69,7 +69,7 @@ const scheduleActivityInput = z.object({
   message: "Trainer dürfen nicht doppelt zugewiesen werden.",
   path: ["coachIds"]
 });
-const groupModeSchema = z.enum(["skill", "temporarySkill", "age", "random"]);
+const groupModeSchema = z.enum(["skill", "temporarySkill", "age", "ageDescending", "skillDescending", "temporarySkillDescending", "random"]);
 const groupPreviewInput = z.object({
   name: z.string().trim().min(1).max(120).default("Neue Gruppierung"),
   mode: groupModeSchema,
@@ -6781,7 +6781,7 @@ function saveGroupSession(
       return;
     }
   }
-  if (parsed.data.mode === "temporarySkill" &&
+  if ((parsed.data.mode === "temporarySkill" || parsed.data.mode === "temporarySkillDescending") &&
       parsed.data.teams.some((team) => team.members.some((member) => member.temporarySkill === null))) {
     response.status(400).json({ error: "Für alle Teilnehmenden wird im temporären Skill-Modus eine Einschätzung benötigt." });
     return;

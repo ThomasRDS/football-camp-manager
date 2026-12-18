@@ -57,7 +57,10 @@ tr:last-child td { border-bottom: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: .45rem; }
 .actions .button { padding: .35rem .55rem; font-size: .9rem; }
 .participants-preset-kompakt td, .participants-preset-kompakt th { padding: .3rem .45rem; font-size: .85rem; }
+.participants-preset-standard td, .participants-preset-standard th { padding: .4rem .55rem; font-size: .88rem; }
 .participants-preset-ausfuehrlich td { vertical-align: top; }
+.participant-sort { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: .2rem; }
+.participant-sort:hover { color: var(--green-dark); text-decoration: underline; }
 .table-wrap .toolbar select, form.toolbar select { width: auto; padding: .45rem .6rem; }
 .form-card { max-width: 580px; margin: 2.5rem auto; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem 1rem; }
@@ -149,8 +152,11 @@ textarea { min-height: 90px; resize: vertical; }
 .attendance-state-expected { background: #fff3d8; color: #76520b; }
 .attendance-state-absent { background: #fce9e4; color: #8c2c18; }
 .attendance-state-checked_out { background: #e9edf0; color: #45515a; }
-.attendance-history summary { color: var(--green-dark); cursor: pointer; }
-.attendance-history ol { padding-left: 1.2rem; min-width: 180px; }
+.attendance-history-toggle { background: none; border: 0; padding: 0; font: inherit; color: var(--green-dark); cursor: pointer; }
+.attendance-history-toggle:hover { text-decoration: underline; }
+.attendance-history-row td { background: #f7faf8; }
+.attendance-history-panel { padding: .5rem .25rem; }
+.attendance-history-panel ol { padding-left: 1.2rem; min-width: 180px; margin: 0; }
 .attendance-form > .button { justify-self: start; }
 .coach-checklist { display: flex; flex-wrap: wrap; gap: .4rem .8rem; margin-top: .35rem; }
 .coach-checklist .check-field { font-weight: 400; }
@@ -259,8 +265,9 @@ fieldset.field legend { padding: 0 .25rem; font-weight: 650; }
 .group-candidate-section h3, .group-preview h3 { margin: 0 0 .2rem; font-size: 1.05rem; }
 .group-section-heading { display: flex; align-items: center; justify-content: space-between; gap: .8rem; margin-bottom: .7rem; }
 .group-section-heading p { margin: .15rem 0 0; }
-.group-candidates { max-height: 380px; overflow: auto; }
+.group-candidates { max-height: 560px; overflow: auto; }
 .group-candidates table { min-width: 670px; }
+.group-selection-count { font-size: .85rem; font-weight: 600; color: var(--green-dark); background: #e2f3e8; border-radius: 2rem; padding: .15rem .6rem; margin-left: .4rem; white-space: nowrap; }
 .group-candidates input[type="checkbox"] { width: 1.05rem; height: 1.05rem; }
 .group-candidates input[type="number"] { width: 5.25rem; }
 .group-teams { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: .8rem; }

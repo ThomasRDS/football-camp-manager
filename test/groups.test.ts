@@ -56,3 +56,45 @@ test("random mode assigns every candidate exactly once", () => {
     people.map((person) => person.registrationId).sort());
   assert.deepEqual(result.map((person) => person.teamIndex).sort(), [0, 1, 1, 2, 2, 3, 3]);
 });
+
+test("skillDescending puts the best players into the first team in blocks", () => {
+  // 30 Teilnehmer, 3 Teams, Skills 30..1 -> Team 0: Skills 30..21, Team 1: 20..11, Team 2: 10..1
+  const people = Array.from({ length: 30 }, (_, index) => ({
+    registrationId: `registration-${index}`,
+    participantId: `participant-${index}`,
+    firstName: `Person${index}`,
+    lastName: "Test",
+    birthDate: `201${index % 10}-06-15`,
+    skill: 30 - index,
+    temporarySkill: null
+  }));
+  const result = snakeDraft(people, 3, "skillDescending", "2026-07-01");
+  const teams = [0, 1, 2].map((teamIndex) =>
+    result.filter((person) => person.teamIndex === teamIndex).map((person) => person.skill));
+  assert.deepEqual(teams[0], Array.from({ length: 10 }, (_, i) => 30 - i));
+  assert.deepEqual(teams[1], Array.from({ length: 10 }, (_, i) => 20 - i));
+  assert.deepEqual(teams[2], Array.from({ length: 10 }, (_, i) => 10 - i));
+});
+
+test("ageDescending puts the oldest into the first team in blocks", () => {
+  const people = [
+    { ...candidates([3])[0], birthDate: "2010-01-01" },
+    { ...candidates([3])[1], birthDate: "2012-01-01" },
+    { ...candidates([3])[2], birthDate: "2014-01-01" },
+    { ...candidates([3])[3], birthDate: "2016-01-01" }
+  ];
+  const result = snakeDraft(people, 2, "ageDescending", "2026-07-01");
+  const teams = [0, 1].map((teamIndex) =>
+    result.filter((person) => person.teamIndex === teamIndex).map((person) => person.age));
+  assert.deepEqual(teams, [[16, 14], [12, 10]]);
+});
+
+test("temporarySkillDescending sorts by temporary skill with permanent fallback", () => {
+  const people = candidates([5, 1]).map((person, index) => ({
+    ...person,
+    temporarySkill: index === 0 ? 9 : 2
+  }));
+  const result = snakeDraft(people, 2, "temporarySkillDescending", "2026-07-01");
+  assert.deepEqual(result.map((person) => person.registrationId), ["registration-0", "registration-1"]);
+  assert.deepEqual(result.map((person) => person.teamIndex), [0, 1]);
+});

@@ -1,6 +1,6 @@
 import { appRoot, nav, notice, state } from "./js/state.js";
 import { api, showNotice } from "./js/api.js";
-import { escapeHtml, money, date, dateTime, localDateValue, timeInput } from "./js/utils.js";
+import { escapeHtml, money, date, dateTime, dateTimeLocal, localDateValue, timeInput } from "./js/utils.js";
 import { showAppDialog, confirmDialog, promptDialog, openEditDialog } from "./js/dialogs.js";
 
 let csrfToken = state.csrfToken;
@@ -1966,12 +1966,60 @@ const participantCell = (person, column) => {
     default: return "";
   }
 };
+const participantSortValue = (person, column) => {
+  switch (column) {
+    case "name": return `${person.lastName} ${person.firstName}`.toLowerCase();
+    case "birthDate": return person.birthDate ?? "";
+    case "isMember": return person.isMember ? 1 : 0;
+    case "isCoach": return person.isCoach ? 1 : 0;
+    case "contact": return (person.email || person.phone || "").toLowerCase();
+    case "email": return (person.email || "").toLowerCase();
+    case "phone": return person.phone || "";
+    case "address": return (person.address || "").toLowerCase();
+    case "emergencyPhone": return person.emergencyPhone || "";
+    case "preferredFoot": return person.preferredFoot || "";
+    case "favoriteClub": return (person.favoriteClub || "").toLowerCase();
+    default: return "";
+  }
+};
+
+const savedParticipantSort = (() => {
+  try {
+    const saved = JSON.parse(localStorage.getItem("teamcamp-participant-sort") ?? "null");
+    return saved && typeof saved.column === "string" && ["asc", "desc"].includes(saved.direction)
+      ? saved : { column: "name", direction: "asc" };
+  } catch {
+    return { column: "name", direction: "asc" };
+  }
+})();
+let participantSort = savedParticipantSort;
+const persistParticipantSort = () => {
+  try { localStorage.setItem("teamcamp-participant-sort", JSON.stringify(participantSort)); } catch { /* ignore */ }
+};
+
+function sortedParticipants(participants, columns) {
+  const { column, direction } = participantSort;
+  const valid = column === "name" || columns.includes(column);
+  const factor = direction === "asc" ? 1 : -1;
+  return [...participants].sort((left, right) => {
+    if (!valid) return participantSortValue(left, "name").localeCompare(participantSortValue(right, "name"), "de");
+    const leftValue = participantSortValue(left, column);
+    const rightValue = participantSortValue(right, column);
+    if (typeof leftValue === "number" && typeof rightValue === "number") return (leftValue - rightValue) * factor;
+    return String(leftValue).localeCompare(String(rightValue), "de", { numeric: true }) * factor;
+  });
+}
+
+const participantSortIndicator = (column) => participantSort.column === column
+  ? (participantSort.direction === "asc" ? " ▲" : " ▼") : "";
 
 async function renderParticipants(search = "") {
   const result = await api(`/api/participants${search ? `?search=${encodeURIComponent(search)}` : ""}`);
   const savedPreset = ["kompakt", "standard", "ausfuehrlich"].includes(localStorage.getItem("teamcamp-participant-preset"))
     ? localStorage.getItem("teamcamp-participant-preset") : "standard";
   const columns = PARTICIPANT_PRESETS[savedPreset];
+  const sorted = sortedParticipants(result.participants, columns);
+  const sortableHeader = (column, label) => `<th><button type="button" class="participant-sort" data-column="${column}">${label}${participantSortIndicator(column)}</button></th>`;
   appRoot.innerHTML = `
     <section class="page-heading"><div><h1>Teilnehmer-Pool</h1><p class="muted">Personenprofile und Trainer verwalten.</p></div>
       <button class="button primary" id="new-participant">Person anlegen</button></section>
@@ -1984,9 +2032,9 @@ async function renderParticipants(search = "") {
         <option value="ausfuehrlich" ${savedPreset === "ausfuehrlich" ? "selected" : ""}>Ausführlich</option>
       </select></form>
     ${result.participants.length ? `<div class="table-wrap participants-preset-${savedPreset}"><table><thead><tr>
-        <th>Name</th>${columns.map((column) => `<th>${PARTICIPANT_COLUMN_LABELS[column]}</th>`).join("")}<th>Aktionen</th>
+        ${sortableHeader("name", "Name")}${columns.map((column) => sortableHeader(column, PARTICIPANT_COLUMN_LABELS[column])).join("")}<th>Aktionen</th>
       </tr></thead><tbody>
-      ${result.participants.map((person) => `<tr>
+      ${sorted.map((person) => `<tr>
         <td><button class="text-link participant-detail" data-id="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</button></td>
         ${columns.map((column) => participantCell(person, column)).join("")}
         <td><div class="actions"><button class="button edit-participant" data-id="${person.id}">Bearbeiten</button><button class="button danger delete-participant" data-id="${person.id}">Löschen</button></div></td>
@@ -2000,6 +2048,16 @@ async function renderParticipants(search = "") {
     event.preventDefault();
     renderParticipants(new FormData(event.currentTarget).get("search").toString().trim());
   });
+  document.querySelectorAll(".participant-sort").forEach((button) => button.addEventListener("click", () => {
+    const column = button.dataset.column;
+    if (participantSort.column === column) {
+      participantSort = { column, direction: participantSort.direction === "asc" ? "desc" : "asc" };
+    } else {
+      participantSort = { column, direction: "asc" };
+    }
+    persistParticipantSort();
+    renderParticipants(search);
+  }));
   document.querySelectorAll(".edit-participant").forEach((button) => button.addEventListener("click", async () => {
     const { participant } = await api(`/api/participants/${button.dataset.id}`);
     renderParticipantForm(participant);
@@ -2430,13 +2488,23 @@ async function renderCampAttendance(campId, selectedDate = null) {
               : `<button class="button primary" data-attendance-action="checkIn" data-registration-id="${person.registrationId}">${person.state === "expected" ? "Einchecken" : "Wieder einchecken"}</button>
                  ${person.state === "expected" ? `<button class="button" data-attendance-action="absence" data-registration-id="${person.registrationId}">Abwesenheit</button>` : ""}`}
           </div></td>
-          <td><details class="attendance-history"><summary>Verlauf (${person.events.length})</summary>
+          <td><button type="button" class="text-link attendance-history-toggle" data-registration-id="${person.registrationId}" aria-expanded="false">Verlauf (${person.events.length})</button></td>
+        </tr>
+        <tr class="attendance-history-row" data-registration-id="${person.registrationId}" hidden><td colspan="6">
+          <div class="attendance-history-panel">
             ${person.events.length ? `<ol>${person.events.map((entry) => `<li>${eventLabels[entry.type]} · ${dateTime(entry.recordedAt)}${entry.reason ? ` — ${escapeHtml(entry.reason)}` : ""}</li>`).join("")}</ol>` : `<p class="muted">Noch keine Ereignisse.</p>`}
-          </details></td>
-        </tr>`).join("")}
+          </div>
+        </td></tr>`).join("")}
       </tbody></table></div>` : `<div class="panel empty">Für diesen Tag sind keine aktiven Teilnehmenden angemeldet.</div>`}
     </section>`;
   wireCampMenu(campId, "attendance");
+  document.querySelectorAll(".attendance-history-toggle").forEach((button) => button.addEventListener("click", () => {
+    const historyRow = document.querySelector(`.attendance-history-row[data-registration-id="${button.dataset.registrationId}"]`);
+    if (!historyRow) return;
+    const isHidden = historyRow.hidden;
+    historyRow.hidden = !isHidden;
+    button.setAttribute("aria-expanded", String(isHidden));
+  }));
   document.querySelector("#attendance-date").addEventListener("change", (event) => {
     if (event.currentTarget.value) renderCampAttendance(campId, event.currentTarget.value)
       .catch((error) => showNotice(error.message, true));
@@ -3253,16 +3321,19 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null) {
         <div class="form-grid">
           <div class="field"><label for="group-name">Name der Gruppierung</label><input id="group-name" maxlength="120" required value="${escapeHtml(loadedSession?.name ?? "")}" placeholder="z. B. Dienstagstraining"></div>
           <div class="field"><label for="group-mode">Verteilung</label><select id="group-mode">
-            <option value="skill" ${loadedSession?.mode === "skill" ? "selected" : ""}>Dauerhafter Skill</option>
-            <option value="temporarySkill" ${loadedSession?.mode === "temporarySkill" ? "selected" : ""}>Temporärer Ereignis-Skill</option>
-            <option value="age" ${loadedSession?.mode === "age" ? "selected" : ""}>Alter</option>
+            <option value="skill" ${loadedSession?.mode === "skill" ? "selected" : ""}>Skill (ausgewogen)</option>
+            <option value="temporarySkill" ${loadedSession?.mode === "temporarySkill" ? "selected" : ""}>Temporärer Skill (ausgewogen)</option>
+            <option value="skillDescending" ${loadedSession?.mode === "skillDescending" ? "selected" : ""}>Skill (beste → schwächste)</option>
+            <option value="temporarySkillDescending" ${loadedSession?.mode === "temporarySkillDescending" ? "selected" : ""}>Temporärer Skill (beste → schwächste)</option>
+            <option value="age" ${loadedSession?.mode === "age" ? "selected" : ""}>Alter (ausgewogen)</option>
+            <option value="ageDescending" ${loadedSession?.mode === "ageDescending" ? "selected" : ""}>Alter (älteste → jüngste)</option>
             <option value="random" ${loadedSession?.mode === "random" ? "selected" : ""}>Zufall</option>
           </select></div>
           <div class="field"><label for="group-team-count">Anzahl Teams</label><input id="group-team-count" type="number" min="2" max="16" step="1" required value="${loadedSession?.teamCount ?? 2}"></div>
           <div class="field"><label for="group-event-date">Relevantes Event-Datum</label><input id="group-event-date" type="date" min="${camp.startsOn}" max="${camp.endsOn}" required value="${selectedDate}"></div>
         </div>
         <section class="group-candidate-section">
-          <div class="group-section-heading"><div><h3>Teilnehmende auswählen</h3><p class="muted">Es werden nur für diesen Tag eingecheckte Kinder angezeigt. Temporäre Skills ändern nicht den dauerhaften Skill.</p></div>
+          <div class="group-section-heading"><div><h3>Teilnehmende auswählen <span class="group-selection-count" id="group-selection-count"></span></h3><p class="muted">Es werden nur für diesen Tag eingecheckte Kinder angezeigt. Temporäre Skills ändern nicht den dauerhaften Skill.</p></div>
             <div class="actions"><button type="button" class="button" id="select-all-groups">Alle</button><button type="button" class="button" id="select-none-groups">Keine</button></div></div>
           ${candidates.length ? `<div class="table-wrap group-candidates"><table><thead><tr><th>Teilnehmen</th><th>Name</th><th>Alter am Event</th><th>Dauerhafter Skill</th><th>Temporärer Skill</th></tr></thead><tbody>
             ${candidates.map((person) => {
@@ -3290,11 +3361,22 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null) {
     if (event.currentTarget.value) renderCampGroups(campId, sessionId, event.currentTarget.value)
       .catch((error) => showNotice(error.message, true));
   });
+  const updateGroupSelectionCount = () => {
+    const counter = document.querySelector("#group-selection-count");
+    if (!counter) return;
+    const total = document.querySelectorAll(".group-select-person").length;
+    const selected = document.querySelectorAll(".group-select-person:checked").length;
+    counter.textContent = `${selected} von ${total} ausgewählt · ${total - selected} nicht ausgewählt`;
+  };
+  document.querySelectorAll(".group-select-person").forEach((checkbox) => checkbox.addEventListener("change", updateGroupSelectionCount));
+  updateGroupSelectionCount();
   document.querySelector("#select-all-groups").addEventListener("click", () => {
     document.querySelectorAll(".group-select-person").forEach((checkbox) => { checkbox.checked = true; });
+    updateGroupSelectionCount();
   });
   document.querySelector("#select-none-groups").addEventListener("click", () => {
     document.querySelectorAll(".group-select-person").forEach((checkbox) => { checkbox.checked = false; });
+    updateGroupSelectionCount();
   });
   document.querySelector("#generate-groups").addEventListener("click", async () => {
     const registrationIds = [...document.querySelectorAll(".group-select-person:checked")].map((checkbox) => checkbox.value);
@@ -3804,7 +3886,15 @@ function groupAge(birthDate, eventDate) {
 }
 
 function groupModeLabel(mode) {
-  return ({ skill: "Skill", temporarySkill: "Event-Skill", age: "Alter", random: "Zufall" })[mode] ?? mode;
+  return ({
+    skill: "Skill (ausgewogen)",
+    temporarySkill: "Temporärer Skill (ausgewogen)",
+    skillDescending: "Skill (beste → schwächste)",
+    temporarySkillDescending: "Temporärer Skill (beste → schwächste)",
+    age: "Alter (ausgewogen)",
+    ageDescending: "Alter (älteste → jüngste)",
+    random: "Zufall"
+  })[mode] ?? mode;
 }
 
 async function renderEmailManagement() {
