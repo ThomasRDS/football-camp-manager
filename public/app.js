@@ -2607,12 +2607,14 @@ async function renderCampFinances(campId) {
         </tr>`).join("")}</tbody></table></div></div>` : ""}
       <details id="finance-form-details" class="panel form-card">
         <summary class="button" style="cursor:pointer;list-style:none">+ Neue Buchung</summary>
-        <h3>Manuelle Buchung erfassen</h3>
-        <p class="muted">Teilnahmegebühren werden automatisch aus den Zahlungen berechnet und hier nicht manuell eingetragen.</p>
-        ${financeEntryFormMarkup(null, today)}
-        <div class="actions">
-          <button class="button primary" type="submit">Buchung speichern</button>
-        </div>
+        <form id="finance-form">
+          <h3>Manuelle Buchung erfassen</h3>
+          <p class="muted">Teilnahmegebühren werden automatisch aus den Zahlungen berechnet und hier nicht manuell eingetragen.</p>
+          ${financeEntryFormMarkup(null, today)}
+          <div class="actions">
+            <button class="button primary" type="submit">Buchung speichern</button>
+          </div>
+        </form>
       </details>
       <section class="toolbar"><h3>Manuelle Buchungen</h3></section>
       ${result.entries.length ? `<div class="table-wrap"><table><thead><tr><th>Datum</th><th>Typ</th><th>Kategorie</th><th>Beschreibung</th><th>Betrag</th><th>Aktionen</th></tr></thead><tbody>
