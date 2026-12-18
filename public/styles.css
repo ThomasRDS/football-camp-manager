@@ -230,6 +230,12 @@ textarea { min-height: 90px; resize: vertical; }
 .camp-metric { display: grid; gap: .25rem; padding: 1rem; border: 1px solid var(--border); border-radius: .75rem; background: white; }
 .camp-metric span { color: var(--muted); font-size: .9rem; }
 .camp-metric strong { color: var(--green-dark); font-size: 1.55rem; }
+.camp-overview-metrics { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .45rem; }
+.camp-overview-metric { justify-items: center; min-width: 0; gap: .2rem; padding: .65rem .35rem; text-align: center; }
+.camp-overview-metric > span:not(.camp-metric-icon) { font-size: .78rem; line-height: 1.2; }
+.camp-overview-metric strong { max-width: 100%; overflow-wrap: anywhere; font-size: clamp(1rem, 1.5vw, 1.3rem); line-height: 1.2; }
+.camp-metric-icon { display: grid; height: 1.35rem; place-items: center; color: var(--green-dark); }
+.camp-metric-icon svg { width: 1.2rem; height: 1.2rem; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.7; }
 .shortcut-icon { display: grid; width: 2.6rem; height: 2.6rem; place-items: center; border-radius: .7rem; background: #e8f4ec; font-size: 1.25rem; }
 .camp-settings { margin-top: .35rem; padding: .8rem 1rem; border: 1px solid var(--border); border-radius: .7rem; background: #fff; }
 .camp-settings summary { color: #46564c; font-weight: 650; cursor: pointer; }
@@ -358,6 +364,11 @@ fieldset.field legend { padding: 0 .25rem; font-weight: 650; }
 .final-place-1 td { background: #fff8df; }
 .final-place-2 td { background: #f3f6f9; }
 .final-place-3 td { background: #fff0e5; }
+@media (max-width: 900px) {
+  .camp-overview-metrics { display: flex; gap: .45rem; overflow-x: auto; padding-bottom: .25rem; scroll-snap-type: x mandatory; }
+  .camp-overview-metric { flex: 0 0 6.8rem; scroll-snap-align: start; }
+}
+
 @media (max-width: 600px) {
   .topbar { padding: .8rem 1rem; align-items: flex-start; flex-direction: column; }
   .topbar nav { width: 100%; justify-content: flex-end; }
@@ -608,8 +619,9 @@ body.beamer-mode {
   align-content: center;
 }
 .beamer-match-cards-dense {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-  grid-auto-rows: clamp(128px, 20vh, 170px);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  grid-auto-rows: clamp(108px, 12.5vh, 132px);
+  gap: .35vw;
   align-content: center;
 }
 .beamer-match-card {
@@ -649,12 +661,13 @@ body.beamer-mode {
 .beamer-match-cards-medium .beamer-match-team { font-size: clamp(.95rem, 1.35vw, 1.6rem); }
 .beamer-match-cards-medium .beamer-match-card-score strong { font-size: clamp(1.7rem, 2.6vw, 3rem); }
 .beamer-match-cards-medium .beamer-match-card-score span { font-size: clamp(1.1rem, 1.5vw, 1.8rem); }
+.beamer-match-cards-dense .beamer-match-card { padding: clamp(.3rem, .45vw, .55rem); border-radius: 7px; }
 .beamer-match-cards-dense .beamer-match-card-header,
-.beamer-match-cards-dense .beamer-match-card-footer { font-size: clamp(.75rem, .8vw, .9rem); }
-.beamer-match-cards-dense .beamer-match-team { font-size: clamp(1rem, 1.35vw, 1.5rem); }
+.beamer-match-cards-dense .beamer-match-card-footer { gap: .35rem; font-size: clamp(.68rem, .7vw, .8rem); }
+.beamer-match-cards-dense .beamer-match-team { display: -webkit-box; overflow: hidden; font-size: clamp(.85rem, 1.05vw, 1.2rem); -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .beamer-match-cards-dense .beamer-match-card-score { gap: .18em; }
-.beamer-match-cards-dense .beamer-match-card-score strong { font-size: clamp(1.65rem, 2.4vw, 2.8rem); }
-.beamer-match-cards-dense .beamer-match-card-score span { font-size: clamp(1.05rem, 1.4vw, 1.7rem); }
+.beamer-match-cards-dense .beamer-match-card-score strong { font-size: clamp(1.35rem, 1.8vw, 2.1rem); }
+.beamer-match-cards-dense .beamer-match-card-score span { font-size: clamp(.9rem, 1.1vw, 1.3rem); }
 .beamer-standings .beamer-table th,
 .beamer-standings .beamer-table td { padding: .65vh .38vw; }
 .beamer-standings .beamer-table td { font-size: .82em; }

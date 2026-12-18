@@ -94,7 +94,7 @@ export function buildTournamentPdf(
       rows: string[][]
     ) => {
       sectionHeading(title);
-      const rowHeight = 22;
+      const rowHeight = 18;
       const drawColumnHeader = () => {
         let x = margin;
         const y = doc.y;
@@ -103,7 +103,7 @@ export function buildTournamentPdf(
         doc.font("Helvetica-Bold").fontSize(8).fillColor("#ffffff");
         columns.forEach((column) => {
           const width = contentWidth * column.width;
-          doc.text(shorten(column.label, width, 8), x + 5, y + 7, { width: width - 10, lineBreak: false });
+          doc.text(shorten(column.label, width, 8), x + 4, y + 5, { width: width - 8, lineBreak: false });
           x += width;
         });
         doc.restore();
@@ -125,7 +125,7 @@ export function buildTournamentPdf(
         columns.forEach((column, columnIndex) => {
           const width = contentWidth * column.width;
           const value = row[columnIndex] ?? "";
-          doc.text(shorten(value, width, 8), x + 5, y + 7, { width: width - 10, lineBreak: false });
+          doc.text(shorten(value, width, 8), x + 4, y + 5, { width: width - 8, lineBreak: false });
           x += width;
         });
         doc.restore();
@@ -190,22 +190,18 @@ export function buildTournamentPdf(
 
     if (tournament.matches.length) {
       drawTable("Spielplan und Ergebnisse", [
-        { label: "Phase", width: 0.12 }, { label: "Gruppe", width: 0.08 },
-        { label: "Runde", width: 0.06 }, { label: "Nr.", width: 0.06 },
-        { label: "Heim", width: 0.17 }, { label: "Ergebnis", width: 0.09 },
-        { label: "Gast", width: 0.17 }, { label: "Status", width: 0.09 },
-        { label: "Platz", width: 0.06 }, { label: "Geplant", width: 0.10 }
+        { label: "Nr.", width: 0.06 }, { label: "Phase / Gruppe", width: 0.18 },
+        { label: "Begegnung", width: 0.40 }, { label: "Ergebnis", width: 0.12 },
+        { label: "Platz", width: 0.08 }, { label: "Anstoß", width: 0.16 }
       ], tournament.matches.map((match) => [
-        tournamentMatchPhaseName(match.bracket, tournament.system, match.round),
-        match.groupNumber === null ? "" : String.fromCharCode(64 + match.groupNumber),
-        String(match.round),
         String(match.number),
-        match.homeTeam,
+        `${tournamentMatchPhaseName(match.bracket, tournament.system, match.round)}${
+          match.groupNumber === null ? "" : ` · ${String.fromCharCode(64 + match.groupNumber)}`
+        }`,
+        `${match.homeTeam} – ${match.awayTeam}`,
         match.homeScore === null ? "–" : `${match.homeScore}:${match.awayScore}`,
-        match.awayTeam,
-        match.homeScore === null ? "Offen" : "Beendet",
         String(match.court),
-        match.scheduledAt?.replace("T", " ") ?? ""
+        match.scheduledAt?.slice(11, 16) ?? ""
       ]));
     } else {
       sectionHeading("Spielplan");

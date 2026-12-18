@@ -1003,7 +1003,7 @@ test("daily attendance records check-in, absence, check-out, re-entry, and limit
     heading: 20,
     crossing: 20,
     penalty: 20
-  }).expect(400);
+  }).expect(201);
   await agent.post(`/api/camps/${campId}/attendance/${dateValue}/${registrationIds[0]}`)
     .set("X-CSRF-Token", token).send({ action: "checkIn" }).expect(201);
   await agent.post(`/api/camps/${campId}/attendance/${dateValue}/${registrationIds[0]}`)
@@ -1332,14 +1332,12 @@ test("participant records support editable DFB results with age-based levels", a
     isCoach: false
   }).expect(201);
   const participantId = participant.body.participant.id as string;
-  const registration = await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
+  await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
     .send({ participantId }).expect(201);
-  await agent.post(`/api/camps/${campId}/attendance/2026-07-02/${registration.body.registration.id}`)
-    .set("X-CSRF-Token", token).send({ action: "checkIn" }).expect(201);
   const result = {
     campId,
     eventName: "DFB-Fußballabzeichen",
-    eventDate: "2026-07-02",
+    eventDate: "2026-06-30",
     dribbling: 46,
     shortPass: 46,
     heading: 46,
@@ -1390,21 +1388,14 @@ test("camps manage badge events and participant results with CSV export", async 
   const participantId = participant.body.participant.id as string;
   await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
     .send({ participantId }).expect(201);
-  const registrationId = (await agent.get(`/api/camps/${campId}/registrations`).expect(200))
-    .body.registrations[0].id as string;
-  await agent.post(`/api/camps/${campId}/attendance/2026-07-02/${registrationId}`)
-    .set("X-CSRF-Token", token).send({ action: "checkIn" }).expect(201);
-
-  await agent.post(`/api/camps/${campId}/badge-events`).set("X-CSRF-Token", token)
-    .send({ name: "Prüfung", eventDate: "2026-06-30" }).expect(400);
   const created = await agent.post(`/api/camps/${campId}/badge-events`).set("X-CSRF-Token", token)
-    .send({ name: "Prüfung", eventDate: "2026-07-02" }).expect(201);
+    .send({ name: "Prüfung", eventDate: "2026-07-05" }).expect(201);
   const eventId = created.body.id as string;
   let detail = await agent.get(`/api/camps/${campId}/badge-events`).expect(200);
   assert.deepEqual(detail.body.events[0].candidates.map((candidate: { participantId: string }) =>
     candidate.participantId), [participantId]);
   await agent.post(`/api/camps/${campId}/badge-events`).set("X-CSRF-Token", token)
-    .send({ name: "Prüfung", eventDate: "2026-07-02" }).expect(409);
+    .send({ name: "Prüfung", eventDate: "2026-07-05" }).expect(409);
 
   const score = { participantId, dribbling: 60, shortPass: 60, heading: 60, crossing: 60, penalty: 60 };
   const result = await agent.post(`/api/camps/${campId}/badge-events/${eventId}/results`)

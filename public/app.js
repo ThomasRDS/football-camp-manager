@@ -9,6 +9,33 @@ let camps = state.camps;
 let activeCampId = state.activeCampId;
 let gallerySlideshowTimer = state.gallerySlideshowTimer;
 
+function addFormFieldDescriptions(root) {
+  const selector = 'input:not([type="hidden"]), select, textarea';
+  const fields = [];
+  if (root instanceof Element && root.matches(selector)) fields.push(root);
+  fields.push(...root.querySelectorAll(selector));
+  for (const field of fields) {
+    if (field.type === "date") field.lang = "de-DE";
+    const label = field.labels?.[0]?.textContent.replace(/\s+/g, " ").trim();
+    const description = field.getAttribute("aria-label") || label || field.getAttribute("placeholder");
+    if (!description) continue;
+    if (field.type === "date") {
+      field.title = `${description} – Datum im Format TT.MM.JJJJ`;
+    } else if (!field.title) {
+      field.title = description;
+    }
+  }
+}
+
+addFormFieldDescriptions(document.body);
+new MutationObserver((records) => {
+  for (const record of records) {
+    for (const node of record.addedNodes) {
+      if (node instanceof Element) addFormFieldDescriptions(node);
+    }
+  }
+}).observe(document.body, { childList: true, subtree: true });
+
 function navigateAppRoute(route, replace = false) {
   const hash = `#${route}`;
   if (window.location.hash === hash) {
@@ -1116,9 +1143,11 @@ function buildBeamerSlides(tournament, publicView) {
       matchdays.set(match.round, dayMatches);
     }
     const allMatches = [...matchdays].sort(([left], [right]) => left - right);
-    const matchColumns = Math.max(1, Math.floor((window.innerWidth * .64 - 50) / 220));
-    const cardHeight = Math.max(128, Math.min(170, window.innerHeight * .2));
-    const matchRows = Math.max(1, Math.floor((window.innerHeight - Math.max(220, window.innerHeight * .32)) / cardHeight));
+    const matchColumns = Math.max(1, Math.floor((window.innerWidth * .64 - 50) / 180));
+    const cardHeight = Math.max(108, Math.min(132, window.innerHeight * .14));
+    const cardGap = window.innerWidth * .0035;
+    const usableHeight = window.innerHeight - Math.max(200, window.innerHeight * .25);
+    const matchRows = Math.max(1, Math.floor((usableHeight + cardGap) / (cardHeight + cardGap)));
     const matchCapacity = matchColumns * matchRows;
     const pages = [];
     let page = [];
@@ -1859,6 +1888,23 @@ const campMenuIcons = {
   finances: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M16 8.5a4 4 0 0 0-3-1.5 4.5 4.5 0 0 0 0 9 4 4 0 0 0 3-1.5M7 10h7m-7 4h7"/></svg>'
 };
 
+const campMetricIcons = {
+  registered: campMenuIcons.participants,
+  paid: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/></svg>',
+  open: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  present: campMenuIcons.attendance,
+  income: campMenuIcons.finances,
+  expense: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v10m-4-4 4 4 4-4"/></svg>',
+  balance: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 17h16M8 7l-3 5h6L8 7zm8 10-3-5h6l-3 5z"/></svg>'
+};
+
+function campMetricMarkup(key, label, value, description = label) {
+  return `<article class="camp-metric camp-overview-metric" title="${escapeHtml(description)}">
+    <span class="camp-metric-icon" aria-hidden="true">${campMetricIcons[key]}</span>
+    <span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong>
+  </article>`;
+}
+
 function campMenuMarkup(camp, selected) {
   const links = [
     ["overview", "Camp-Übersicht"],
@@ -1969,18 +2015,20 @@ async function renderCampHome(campId) {
   ]);
   const active = registrations.registrations.filter((row) => row.status === "registered");
   const paid = active.filter((row) => row.paymentStatus === "paid");
+  const open = active.filter((row) => row.paymentStatus === "open");
   appRoot.innerHTML = `${campMenuMarkup(camp, "overview")}
     <section class="camp-content">
       <div class="camp-welcome"><div><span class="pill">Camp-Arbeitsbereich</span>
         <h2>Willkommen im Camp</h2><p class="muted">Wähle einen Bereich im Camp-Menü, um Planung und Durchführung zu verwalten.</p></div></div>
-      <section class="camp-metrics" aria-label="Camp-Kennzahlen">
-        <article class="camp-metric"><span>Angemeldete Teilnehmende${camp.maxParticipants === null ? "" : " / Kontingent"}</span><strong>${active.length}${camp.maxParticipants === null ? "" : ` / ${camp.maxParticipants}`}</strong></article>
-        <article class="camp-metric"><span>Bezahlt</span><strong>${paid.length}</strong></article>
-        <article class="camp-metric"><span>Offene Beiträge</span><strong>${active.length - paid.length}</strong></article>
-        <article class="camp-metric"><span>Heute auf dem Platz</span><strong>${attendance.summary.presentCount}</strong></article>
-        <article class="camp-metric"><span>Einnahmen (Ist)</span><strong>${money(finances.summary.actualIncomeCents / 100)}</strong></article>
-        <article class="camp-metric"><span>Ausgaben</span><strong>${money(finances.summary.manualExpenseCents / 100)}</strong></article>
-        <article class="camp-metric"><span>Saldo</span><strong>${money(finances.summary.balanceCents / 100)}</strong></article>
+      <section class="camp-metrics camp-overview-metrics" aria-label="Camp-Kennzahlen">
+        ${campMetricMarkup("registered", "Angemeldet", `${active.length}${camp.maxParticipants === null ? "" : ` / ${camp.maxParticipants}`}`,
+          camp.maxParticipants === null ? "Angemeldete Teilnehmende" : `Angemeldete Teilnehmende / Kontingent: maximal ${camp.maxParticipants}`)}
+        ${campMetricMarkup("paid", "Bezahlt", String(paid.length), "Bezahlte Teilnahmebeiträge")}
+        ${campMetricMarkup("open", "Offene Beiträge", String(open.length), "Noch offene Teilnahmebeiträge")}
+        ${campMetricMarkup("present", "Anwesend", String(attendance.summary.presentCount), "Heute auf dem Platz")}
+        ${campMetricMarkup("income", "Einnahmen", money(finances.summary.actualIncomeCents / 100), "Einnahmen (Ist)")}
+        ${campMetricMarkup("expense", "Ausgaben", money(finances.summary.manualExpenseCents / 100))}
+        ${campMetricMarkup("balance", "Saldo", money(finances.summary.balanceCents / 100))}
       </section>
       <details class="camp-settings"><summary>Camp-Stammdaten und Verwaltung</summary>
         <div class="actions">
@@ -2186,7 +2234,7 @@ async function renderParticipantDetail(id) {
         const active = group.registrationStatus === "registered" && group.campEndsOn >= today;
         return `<tr><td>${active ? "Aktuell" : "Ehemalig"}</td><td>${escapeHtml(group.campTitle)}</td><td>${escapeHtml(group.sessionName)}</td><td>${escapeHtml(group.teamName)}</td><td>${date(group.eventDate)}</td></tr>`;
       }).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine gespeicherten Gruppenzugehörigkeiten.</div>`}
-    <section class="toolbar"><div><h2>Abzeichen / Fußballprüfungen</h2><p class="muted">DFB-Punkteschwellen werden nach Alter am Prüfungstag berechnet; neutrale Events dokumentieren individuelle Stationspunkte.</p></div>
+    <section class="toolbar"><div><h2>Abzeichen / Fußballprüfungen</h2><p class="muted">Prüfungen können vor, während oder nach dem Camp stattfinden; eine aktive Camp-Anmeldung ist erforderlich. DFB-Punkteschwellen richten sich nach dem Alter am Prüfungstag.</p></div>
       <button class="button primary" id="new-badge">Ergebnis erfassen</button></section>
     ${badgeResults.length ? `<div class="table-wrap"><table><thead><tr><th>Prüfung</th><th>Camp</th><th>Datum</th><th>Stationen</th><th>Gesamt</th><th>Stufe</th><th>Aktionen</th></tr></thead><tbody>
       ${badgeResults.map((badge) => `<tr><td>${escapeHtml(badge.eventName)}</td><td>${escapeHtml(badge.campTitle)}</td><td>${date(badge.eventDate)}</td>
@@ -2560,7 +2608,7 @@ async function renderCampAttendance(campId, selectedDate = null) {
     ${campMenuMarkup(camp, "attendance")}
     <section class="camp-content camp-module-content">
       <section class="page-heading"><div><h2>Anwesenheit</h2>
-        <p class="muted">Tägliche An- und Abmeldungen. Nur aktuell eingecheckte Kinder stehen für Gruppeneinteilungen und neue Abzeichenergebnisse zur Verfügung.</p></div>
+        <p class="muted">Tägliche An- und Abmeldungen. Für Gruppeneinteilungen können nicht eingecheckte Kinder bei Bedarf über die entsprechende Option zugelassen werden.</p></div>
         <label class="field attendance-date-picker">Camptag
           <input id="attendance-date" type="date" min="${escapeHtml(camp.startsOn)}" max="${escapeHtml(camp.endsOn)}" value="${escapeHtml(day)}">
         </label>
@@ -2694,8 +2742,7 @@ function openFinanceEditDialog(campId, entry, today, onSaved) {
 async function renderCampFinances(campId) {
   const camp = camps.find((item) => item.id === campId) ?? (await api(`/api/camps/${campId}`)).camp;
   const result = await api(`/api/camps/${campId}/finances`);
-  const now = new Date();
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const today = localDateValue();
   appRoot.innerHTML = `
     ${campMenuMarkup(camp, "finances")}
     <section class="camp-content camp-module-content">
@@ -2791,12 +2838,12 @@ async function renderCampBadges(campId) {
     ${campMenuMarkup(camp, "badges")}
     <section class="camp-content camp-module-content">
       <section class="page-heading"><div><h2>Abzeichen / Prüfungs-Events</h2>
-        <p class="muted">DFB-Abzeichen mit fünf festen Stationen oder neutrale Events mit eigenen Stationen anlegen und Ergebnisse als CSV exportieren.</p></div>
+        <p class="muted">Prüfungen können vor, während oder nach dem Camp stattfinden. Voraussetzung ist eine aktive Camp-Anmeldung; ein Anwesenheits-Check-in ist nicht erforderlich.</p></div>
         <a class="button" href="/api/camps/${campId}/badge-results/export.csv">Ergebnisse als CSV exportieren</a></section>
       <details id="badge-event-details" class="panel"><summary class="button" style="cursor:pointer;list-style:none">+ Prüfungsevent anlegen</summary>
       <form id="badge-event-create" style="margin-top:.8rem"><h3>Prüfungsevent anlegen</h3><div class="form-grid">
         <div class="field"><label for="badge-event-name">Name</label><input id="badge-event-name" name="name" maxlength="120" required placeholder="z. B. DFB-Fußballabzeichen"></div>
-        <div class="field"><label for="badge-event-date">Prüfungsdatum</label><input id="badge-event-date" name="eventDate" type="date" min="${escapeHtml(camp.startsOn)}" max="${escapeHtml(camp.endsOn)}" value="${escapeHtml(campDayOrStart(camp))}" required></div>
+        <div class="field"><label for="badge-event-date">Prüfungsdatum</label><input id="badge-event-date" name="eventDate" type="date" value="${escapeHtml(campDayOrStart(camp))}" required></div>
         <div class="field"><label for="badge-event-type">Eventtyp</label><select id="badge-event-type" name="type">
           <option value="dfb">DFB-Abzeichen (5 Stationen, je 0–60 Punkte)</option>
           <option value="neutral">Neutrales Event (1–10 eigene Stationen)</option>
@@ -2821,8 +2868,8 @@ async function renderCampBadges(campId) {
             ${event.stations.map((station, index) => `<div class="field"><label for="badge-${event.id}-${index}">${escapeHtml(station.name)} (0–${station.maxScore})</label><input id="badge-${event.id}-${index}" name="score-${index}" type="number" min="0" max="${station.maxScore}" step="1" value="0" required></div>`).join("")}
           </div><div class="form-actions"><button class="button primary" type="submit">Ergebnis speichern</button></div>
         </form>` : `<p class="muted">${event.results.length
-          ? "Alle für diesen Tag eingecheckten Teilnehmenden haben ein Ergebnis."
-          : `Noch keine Ergebnisseingabe möglich: Teilnehmende müssen am Prüfungstag (${date(event.eventDate)}) eingecheckt sein. Prüfe das Datum des Events und die Anwesenheit.`}</p>`}
+          ? "Alle aktiv angemeldeten Teilnehmenden haben ein Ergebnis."
+          : "Keine aktive Camp-Anmeldung zur Ergebniseingabe vorhanden."}</p>`}
       </article>`).join("") : `<div class="panel empty">Noch keine Prüfungsevents für dieses Camp angelegt.</div>`}
       <div id="camp-badge-result-editor"></div>
     </section>`;

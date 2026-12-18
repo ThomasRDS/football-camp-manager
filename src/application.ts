@@ -2592,21 +2592,16 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(404).json({ error: "Teilnehmerprofil nicht gefunden." });
       return;
     }
-    const camp = db.prepare(`SELECT id, title, starts_on AS startsOn, ends_on AS endsOn
-      FROM camps WHERE id = ?`).get(parsed.data.campId) as
-      { id: string; title: string; startsOn: string; endsOn: string } | undefined;
+    const camp = db.prepare("SELECT id FROM camps WHERE id = ?")
+      .get(parsed.data.campId) as { id: string } | undefined;
     if (!camp) {
       response.status(404).json({ error: "Camp nicht gefunden." });
       return;
     }
     const registration = db.prepare(`SELECT id FROM registrations WHERE participant_id = ?
       AND camp_id = ? AND status = 'registered'`).get(participantId, camp.id) as { id: string } | undefined;
-    if (parsed.data.eventDate < camp.startsOn || parsed.data.eventDate > camp.endsOn || !registration) {
-      response.status(400).json({ error: "Prüfungsdatum und Camp müssen zu einer aktiven Anmeldung dieser Person gehören." });
-      return;
-    }
-    if (!isRegistrationCheckedIn(db, registration.id, parsed.data.eventDate)) {
-      response.status(400).json({ error: "Für ein neues Abzeichenergebnis muss die Person an diesem Tag eingecheckt sein." });
+    if (!registration) {
+      response.status(400).json({ error: "Die Person muss für dieses Camp aktiv angemeldet sein." });
       return;
     }
     const totalScore = parsed.data.dribbling + parsed.data.shortPass + parsed.data.heading +
@@ -2656,12 +2651,12 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(400).json({ error: "Neutrale Event-Ergebnisse können nur in der Camp-Abzeichenverwaltung bearbeitet werden." });
       return;
     }
-    const camp = db.prepare("SELECT starts_on AS startsOn, ends_on AS endsOn FROM camps WHERE id = ?")
-      .get(parsed.data.campId) as { startsOn: string; endsOn: string } | undefined;
-    if (!camp || parsed.data.eventDate < camp.startsOn || parsed.data.eventDate > camp.endsOn ||
-        !db.prepare("SELECT id FROM registrations WHERE participant_id = ? AND camp_id = ?")
+    const camp = db.prepare("SELECT id FROM camps WHERE id = ?")
+      .get(parsed.data.campId) as { id: string } | undefined;
+    if (!camp || !db.prepare(`SELECT id FROM registrations WHERE participant_id = ? AND camp_id = ?
+      AND status = 'registered'`)
           .get(participantId, parsed.data.campId)) {
-      response.status(400).json({ error: "Prüfungsdatum und Camp müssen zu einer Anmeldung dieser Person gehören." });
+      response.status(400).json({ error: "Die Person muss für dieses Camp angemeldet sein." });
       return;
     }
     const totalScore = parsed.data.dribbling + parsed.data.shortPass + parsed.data.heading +
@@ -2705,12 +2700,12 @@ export function createApplication(options: AppOptions): express.Express {
       FROM badge_results br JOIN participants p ON p.id = br.participant_id
       WHERE br.event_id = ?
       ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`);
-    const registrations = db.prepare(`SELECT r.id AS registrationId, p.id AS participantId,
+    const registrations = db.prepare(`SELECT p.id AS participantId,
       p.first_name AS firstName, p.last_name AS lastName
       FROM registrations r JOIN participants p ON p.id = r.participant_id
       WHERE r.camp_id = ? AND r.status = 'registered'
       ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`)
-      .all(campId) as { registrationId: string; participantId: string; firstName: string; lastName: string }[];
+      .all(campId) as { participantId: string; firstName: string; lastName: string }[];
     response.json({
       events: events.map((event) => {
         const stations = parseBadgeEventStations(event.stationsJson);
@@ -2731,8 +2726,7 @@ export function createApplication(options: AppOptions): express.Express {
           type: event.type,
           stations,
           results,
-          candidates: registrations.filter((registration) => !completedParticipants.has(registration.participantId) &&
-            isRegistrationCheckedIn(db, registration.registrationId, event.eventDate))
+          candidates: registrations.filter((registration) => !completedParticipants.has(registration.participantId))
         };
       })
     });
@@ -2745,14 +2739,10 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(400).json({ error: parsed.error.issues[0]?.message ?? "Ungültige Prüfungsdaten." });
       return;
     }
-    const camp = db.prepare("SELECT starts_on AS startsOn, ends_on AS endsOn FROM camps WHERE id = ?")
-      .get(campId) as { startsOn: string; endsOn: string } | undefined;
+    const camp = db.prepare("SELECT id FROM camps WHERE id = ?")
+      .get(campId) as { id: string } | undefined;
     if (!camp) {
       response.status(404).json({ error: "Camp nicht gefunden." });
-      return;
-    }
-    if (parsed.data.eventDate < camp.startsOn || parsed.data.eventDate > camp.endsOn) {
-      response.status(400).json({ error: "Das Prüfungsdatum muss innerhalb des Camp-Zeitraums liegen." });
       return;
     }
     const stations = parsed.data.type === "dfb" ? dfbBadgeStations : parsed.data.stations!;
@@ -2781,26 +2771,21 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     const event = db.prepare(`SELECT e.name, e.event_date AS eventDate, e.event_type AS type,
-      e.stations_json AS stationsJson, c.starts_on AS startsOn, c.ends_on AS endsOn
+      e.stations_json AS stationsJson
       FROM badge_events e JOIN camps c ON c.id = e.camp_id
       WHERE e.id = ? AND e.camp_id = ?`).get(eventId, campId) as {
         name: string; eventDate: string; type: "dfb" | "neutral"; stationsJson: string;
-        startsOn: string; endsOn: string;
       } | undefined;
     if (!event) {
       response.status(404).json({ error: "Abzeichen-Event nicht gefunden." });
       return;
     }
-    const participant = db.prepare(`SELECT p.birth_date AS birthDate, r.id AS registrationId FROM participants p
+    const participant = db.prepare(`SELECT p.birth_date AS birthDate FROM participants p
       JOIN registrations r ON r.participant_id = p.id
       WHERE p.id = ? AND r.camp_id = ? AND r.status = 'registered'`)
-      .get(parsed.data.participantId, campId) as { birthDate: string; registrationId: string } | undefined;
-    if (!participant || event.eventDate < event.startsOn || event.eventDate > event.endsOn) {
-      response.status(400).json({ error: "Die Person muss für dieses Camp angemeldet sein; das Prüfungsdatum muss im Camp-Zeitraum liegen." });
-      return;
-    }
-    if (!isRegistrationCheckedIn(db, participant.registrationId, event.eventDate)) {
-      response.status(400).json({ error: "Für ein neues Abzeichenergebnis muss die Person am Prüfungstag eingecheckt sein." });
+      .get(parsed.data.participantId, campId) as { birthDate: string } | undefined;
+    if (!participant) {
+      response.status(400).json({ error: "Die Person muss für dieses Camp aktiv angemeldet sein." });
       return;
     }
     const stations = parseBadgeEventStations(event.stationsJson);
@@ -6968,14 +6953,6 @@ function toParticipantDto(person: ParticipantRecord) {
     createdAt: person.created_at,
     updatedAt: person.updated_at
   };
-}
-
-function isRegistrationCheckedIn(db: Database.Database, registrationId: string, attendanceDate: string): boolean {
-  const latest = db.prepare(`SELECT event_type AS eventType FROM camp_attendance_events
-    WHERE registration_id = ? AND attendance_date = ?
-    ORDER BY recorded_at DESC, id DESC LIMIT 1`)
-    .get(registrationId, attendanceDate) as { eventType: string } | undefined;
-  return latest?.eventType === "check_in";
 }
 
 function todayWithinCamp(startsOn: string, endsOn: string): string | null {
