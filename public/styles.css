@@ -56,6 +56,12 @@ th { color: #53645a; background: #f7faf8; font-size: .88rem; }
 tr:last-child td { border-bottom: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: .45rem; }
 .actions .button { padding: .35rem .55rem; font-size: .9rem; }
+.participants-preset-kompakt td, .participants-preset-kompakt th { padding: .3rem .45rem; font-size: .85rem; }
+.participants-preset-standard td, .participants-preset-standard th { padding: .4rem .55rem; font-size: .88rem; }
+.participants-preset-ausfuehrlich td { vertical-align: top; }
+.participant-sort { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: .2rem; }
+.participant-sort:hover { color: var(--green-dark); text-decoration: underline; }
+.table-wrap .toolbar select, form.toolbar select { width: auto; padding: .45rem .6rem; }
 .form-card { max-width: 580px; margin: 2.5rem auto; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem 1rem; }
 .field { display: flex; flex-direction: column; gap: .3rem; }
@@ -146,8 +152,11 @@ textarea { min-height: 90px; resize: vertical; }
 .attendance-state-expected { background: #fff3d8; color: #76520b; }
 .attendance-state-absent { background: #fce9e4; color: #8c2c18; }
 .attendance-state-checked_out { background: #e9edf0; color: #45515a; }
-.attendance-history summary { color: var(--green-dark); cursor: pointer; }
-.attendance-history ol { padding-left: 1.2rem; min-width: 180px; }
+.attendance-history-toggle { background: none; border: 0; padding: 0; font: inherit; color: var(--green-dark); cursor: pointer; }
+.attendance-history-toggle:hover { text-decoration: underline; }
+.attendance-history-row td { background: #f7faf8; }
+.attendance-history-panel { padding: .5rem .25rem; }
+.attendance-history-panel ol { padding-left: 1.2rem; min-width: 180px; margin: 0; }
 .attendance-form > .button { justify-self: start; }
 .coach-checklist { display: flex; flex-wrap: wrap; gap: .4rem .8rem; margin-top: .35rem; }
 .coach-checklist .check-field { font-weight: 400; }
@@ -163,9 +172,9 @@ textarea { min-height: 90px; resize: vertical; }
 .school-plan-header { padding: .55rem .35rem; border-bottom: 1px solid var(--border); background: #f2f8f4; color: var(--green-dark); font-weight: 750; text-align: center; }
 .school-plan-header-day { border-left: 1px solid var(--border); }
 .school-plan-time-axis, .school-plan-day-grid { position: relative; min-height: 0; }
-.school-plan-time-axis { border-right: 1px solid var(--border); background: repeating-linear-gradient(to bottom, transparent 0, transparent 89px, #cbd9d0 89px, #cbd9d0 90px); }
+.school-plan-time-axis { border-right: 1px solid var(--border); background: repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--grid-hour-height, 90px) - 1px), #cbd9d0 calc(var(--grid-hour-height, 90px) - 1px), #cbd9d0 var(--grid-hour-height, 90px)); background-position-y: calc(-1 * var(--grid-offset, 0px)); }
 .school-plan-time-label { position: absolute; right: .35rem; transform: translateY(-50%); color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; }
-.school-plan-day-grid { border-right: 1px solid var(--border); background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 21.5px, #edf2ee 21.5px, #edf2ee 22.5px), repeating-linear-gradient(to bottom, transparent 0, transparent 89px, #cbd9d0 89px, #cbd9d0 90px); }
+.school-plan-day-grid { border-right: 1px solid var(--border); background-image: repeating-linear-gradient(to bottom, transparent 0, transparent 21.5px, #edf2ee 21.5px, #edf2ee 22.5px), repeating-linear-gradient(to bottom, transparent 0, transparent calc(var(--grid-hour-height, 90px) - 1px), #cbd9d0 calc(var(--grid-hour-height, 90px) - 1px), #cbd9d0 var(--grid-hour-height, 90px)); background-position-y: calc(-1 * var(--grid-offset, 0px)), 0; }
 .school-plan-activity { position: absolute; z-index: 1; overflow: hidden; padding: .22rem .3rem; border: 1px solid #a8cbb3; border-left: 3px solid var(--green); border-radius: .32rem; background: #eaf5ed; color: #173b29; font-size: .73rem; line-height: 1.25; }
 .school-plan-activity strong, .school-plan-activity span, .school-plan-activity small { display: block; overflow: hidden; text-overflow: ellipsis; }
 .school-plan-activity strong { font-size: .78rem; }
@@ -239,7 +248,9 @@ fieldset.field legend { padding: 0 .25rem; font-weight: 650; }
 .gallery-controls { align-items: center; }
 .gallery-controls input[type="number"] { width: 5rem; }
 .gallery-thumbnails { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: .6rem; margin: .8rem 0 1.5rem; }
-.gallery-thumb { min-width: 0; padding: .35rem; overflow: hidden; border: 1px solid var(--border); border-radius: .55rem; background: white; text-align: left; }
+.gallery-thumb { min-width: 0; padding: .35rem; overflow: hidden; border: 2px solid var(--border); border-radius: .55rem; background: white; text-align: left; transition: border-color .2s; }
+.gallery-thumb:hover { border-color: var(--primary); }
+.gallery-thumb-active { border-color: var(--green); box-shadow: 0 0 0 2px var(--tent-shadow); }
 .gallery-thumb img { display: block; width: 100%; height: 90px; object-fit: cover; border-radius: .3rem; }
 .gallery-thumb span { display: block; margin-top: .25rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .public-gallery-upload { max-width: 760px; margin: 1.5rem auto; }
@@ -254,8 +265,9 @@ fieldset.field legend { padding: 0 .25rem; font-weight: 650; }
 .group-candidate-section h3, .group-preview h3 { margin: 0 0 .2rem; font-size: 1.05rem; }
 .group-section-heading { display: flex; align-items: center; justify-content: space-between; gap: .8rem; margin-bottom: .7rem; }
 .group-section-heading p { margin: .15rem 0 0; }
-.group-candidates { max-height: 380px; overflow: auto; }
+.group-candidates { max-height: 560px; overflow: auto; }
 .group-candidates table { min-width: 670px; }
+.group-selection-count { font-size: .85rem; font-weight: 600; color: var(--green-dark); background: #e2f3e8; border-radius: 2rem; padding: .15rem .6rem; margin-left: .4rem; white-space: nowrap; }
 .group-candidates input[type="checkbox"] { width: 1.05rem; height: 1.05rem; }
 .group-candidates input[type="number"] { width: 5.25rem; }
 .group-teams { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: .8rem; }
@@ -630,6 +642,10 @@ body.beamer-mode {
 .beamer-qr-link strong { font-size: .82em; }
 .beamer-qr-link small { color: #b6cae0; font-size: .68em; }
 .beamer-status { color: #718198; font-size: .75em; }
+.beamer-live-badge { padding: .3em .8em; border-radius: 999px; font-size: .72em; font-weight: 600; white-space: nowrap; }
+.beamer-live-active { background: #1a3a2a; color: #6fcf97; border: 1px solid #2d5a42; }
+.beamer-live-paused { background: #3a2a1a; color: #f5c542; border: 1px solid #5a4220; }
+.beamer-live-error { background: #3a1a1a; color: #e74c3c; border: 1px solid #5a2020; }
 .beamer-empty { margin: auto; color: #c4d2e1; font-size: 1.5em; }
 
 @media (max-width: 900px) {

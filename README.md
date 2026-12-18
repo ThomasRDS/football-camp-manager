@@ -113,6 +113,15 @@ Der Cloudflare-Tunnel stellt HTTPS für Besucher bereit; der Connector erreicht 
 
 Container und Volume lassen sich gezielt mit `podman compose down` stoppen. Das benannte Datenvolume wird dadurch nicht gelöscht. `podman compose down -v` würde dagegen auch die Datenbank und Uploads löschen und sollte nur bei ausdrücklich gewünschtem Datenverlust verwendet werden.
 
+## Betrieb, Monitoring und Backups
+
+Die Anwendung stellt zwei öffentliche Monitoring-Endpunkte bereit, die für Uptime-Prüfungen (z. B. Cloudflare Tunnel, Uptime-Kuma oder externe Healthchecks) ohne Anmeldung erreichbar sind:
+
+- `GET /healthz` – Prozess läuft (liefert Status und Versionsinformation).
+- `GET /readyz` – Datenbank ist erreichbar und migrationsbereit.
+
+Der Admin-Bereich „Benutzer“ enthält einen Button „Jetzt sichern“, der per `VACUUM INTO` einen konsistenten Datenbank-Snapshot samt Upload-Ordner als ZIP-Download erzeugt. Automatisch werden bis zu 28 Tage alte Sicherungen im Datenverzeichnis aufgeräumt, wenn die manuelle Sicherung genutzt wird. Zusätzlich empfiehlt sich ein geplanter External-Backup (siehe „Backup und Wiederherstellung“).
+
 ## Konfiguration
 
 | Variable | Standard | Zweck |
@@ -192,6 +201,30 @@ Wenn ein Mailanbieter Links wegen eines Domain-Reputations- oder Spamhaus-DBL-Tr
 
 Der erste Administrator entsteht über den einmaligen Bootstrap. Administratoren können in der Benutzerverwaltung Mitarbeiterkonten mit der Rolle „Benutzer“ oder „Administrator“ anlegen, Rollen vergeben, Passwörter anderer Konten zurücksetzen und Konten löschen. Eigene Rollenänderung, Selbstlöschung sowie das Löschen oder Herabstufen des letzten Administrators werden verhindert. Ein temporäres Reset-Passwort wird nur einmal in der Antwort angezeigt; der Benutzer sollte es direkt ändern. Alle Sitzungen des betroffenen Kontos werden bei Rollenänderung, Passwort-Reset und Passwortänderung beendet. Jeder Benutzer kann das eigene Passwort mit dem bisherigen Passwort ändern; es muss mindestens 12 Zeichen lang sein. Passwörter werden gehasht und nicht protokolliert. Geschützte API-Aufrufe benötigen eine gültige Sitzung. Schreiboperationen prüfen zusätzlich ein sitzungsgebundenes CSRF-Token. Sitzungen laufen nach acht Stunden ab und werden beim Logout serverseitig gelöscht.
 
+## Betrieb auf einem Webhoster (Node-Hosting ohne Container)
+
+TeamCamp benötigt einen dauerlaufenden Node-Prozess und eine beschreibbare Datenablage – reines Webspace-Hosting mit nur statischen Dateien reicht dafür **nicht**. Geeignet sind V-Server, Node-fähiges PaaS (z. B. Coolify, Dokploy, Railway, Render) oder ein Managed Node-Hosting beim Webhoster.
+
+1. Repository auf den Server bzw. ins Deployment übernehmen und Abhängigkeiten installieren:
+
+   ```sh
+   npm ci
+   ```
+
+2. Umgebungsvariablen im Prozess bzw. über das Hosters Secret-Management setzen (siehe Konfigurationstabelle): mindestens `NODE_ENV=production`, `CAMPS_DATA_DIR` (auf ein dauerhaft beschreibbares Verzeichnis zeigen lassen) und `CAMPS_SESSION_SECRET` (mindestens 32 zufällige Zeichen). Steht das TeamCamp hinter einem HTTPS-reverse-Proxy des Hosters (häufiger Fall), zusätzlich `CAMPS_TRUST_PROXY=1` setzen.
+
+3. Einmalig das Administrator-Konto anlegen (gleiche Prozedur wie lokal, mit `npm run bootstrap-admin`).
+
+4. Prozess als Dienst starten: `npm start` (baut automatisch und startet `dist/server.js`). Für Overwrite-Sicherheit beim Neustart den Prozess per systemd, PM2 oder der Hosters Prozessverwaltung überwachen lassen:
+
+   ```sh
+   pm2 start dist/server.js --name teamcamp
+   ```
+
+5. HTTPS immer über den Webserver/Proxy des Hosters terminieren lassen; die App selbst spricht nur HTTP. Prüfe anschließend `https://<deine-domain>/healthz` und `/readyz` als Uptime-Hooks.
+
+Datenvolume, SQLite-Datei und `session-secret` müssen auf dem Hoster dauerhaft und zugriffsbeschränkt gespeichert sein (kein ephemeres Container-/Build-Filesystem), sonst gehen Daten und Sitzungen bei jedem Redeploy verloren.
+
 ## Tests und Build
 
 ```powershell
@@ -205,7 +238,10 @@ Nach Aktualisierungen am Backend muss ein bereits laufender Server beendet und m
 
 ## Backup und Wiederherstellung
 
-Für ein konsistentes Backup die Anwendung stoppen und den gesamten in `CAMPS_DATA_DIR` konfigurierten Ordner sichern. Dieser enthält die SQLite-Datei sowie zugehörige lokale Uploads. Zur Wiederherstellung den Dienst stoppen, den vollständigen gesicherten Ordner zurückkopieren und mit derselben Konfiguration erneut starten. Für laufende Backups sollte SQLite über `VACUUM INTO` oder ein SQLite-Backup-Werkzeug gesichert werden, statt die Datenbankdatei isoliert während aktiver Schreibvorgänge zu kopieren.
+Zwei Wege stehen bereit:
+
+1. **Manuell über die App:** Angemeldete Administratoren können unter „Benutzer“ den Button „Jetzt sichern“ verwenden. Die App erzeugt per `VACUUM INTO` einen konsistenten Snapshot der SQLite-Datenbank und packt diesen zusammen mit dem Upload-Ordner als ZIP-Download zusammen. Ältere automatische Sicherungen im Datenverzeichnis werden dabei mit einer Aufbewahrungsfrist von 28 Tagen aufgeräumt.
+2. **Offline über das Dateisystem:** Für ein vollständiges Backup die Anwendung stoppen und den gesamten in `CAMPS_DATA_DIR` konfigurierten Ordner sichern. Dieser enthält die SQLite-Datei sowie zugehörige lokale Uploads. Zur Wiederherstellung den Dienst stoppen, den vollständigen gesicherten Ordner zurückkopieren und mit derselben Konfiguration erneut starten. Für laufende Backups sollte SQLite über `VACUUM INTO` oder ein SQLite-Backup-Werkzeug gesichert werden, statt die Datenbankdatei isoliert während aktiver Schreibvorgänge zu kopieren.
 
 ## Aktueller Umfang
 

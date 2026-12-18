@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 
-export type GroupMode = "skill" | "temporarySkill" | "age" | "random";
+export type GroupMode = "skill" | "temporarySkill" | "age" | "ageDescending" | "skillDescending" | "temporarySkillDescending" | "random";
 
 export interface GroupCandidate {
   registrationId: string;
@@ -44,10 +44,39 @@ export function snakeDraft(
     }
   } else if (mode === "age") {
     sorted.sort((left, right) => right.age - left.age || compareNames(left, right));
+  } else if (mode === "ageDescending") {
+    sorted.sort((left, right) => right.age - left.age || compareNames(left, right));
+  } else if (mode === "skillDescending" || mode === "temporarySkillDescending") {
+    const skillKey = mode === "temporarySkillDescending" ? "temporarySkill" : "skill";
+    sorted.sort((left, right) => {
+      const leftValue = left[skillKey] ?? left.skill;
+      const rightValue = right[skillKey] ?? right.skill;
+      return rightValue - leftValue || compareNames(left, right);
+    });
   } else {
     sorted.sort((left, right) => right.effectiveSkill - left.effectiveSkill || compareNames(left, right));
   }
 
+  // Block-Modi: sortierte Liste in aufeinanderfolgende Blöcke teilen.
+  // Gruppe 1 bekommt die besten/ältesten, die letzte Gruppe die schwächsten/jüngsten.
+  const isBlockMode = mode === "ageDescending" || mode === "skillDescending" || mode === "temporarySkillDescending";
+  if (isBlockMode) {
+    const baseSize = Math.floor(sorted.length / teamCount);
+    const remainder = sorted.length % teamCount;
+    // Erste `remainder` Teams enthalten ein zusätzliches Mitglied.
+    const blockBoundaries: number[] = [];
+    let boundary = 0;
+    for (let team = 0; team < teamCount; team += 1) {
+      boundary += baseSize + (team < remainder ? 1 : 0);
+      blockBoundaries.push(boundary);
+    }
+    return sorted.map((candidate, index) => {
+      const teamIndex = blockBoundaries.findIndex((limit) => index < limit);
+      return { ...candidate, teamIndex: teamIndex === -1 ? teamCount - 1 : teamIndex };
+    });
+  }
+
+  // Snake-Modi: abwechselnde Verteilung für ausgewogene Teams.
   return sorted.map((candidate, index) => {
     const round = Math.floor(index / teamCount);
     const offset = index % teamCount;

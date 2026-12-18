@@ -166,7 +166,7 @@ export function initializeDatabase(db: Database.Database): void {
       id TEXT PRIMARY KEY,
       camp_id TEXT NOT NULL REFERENCES camps(id) ON DELETE RESTRICT,
       name TEXT NOT NULL,
-      mode TEXT NOT NULL CHECK (mode IN ('skill', 'temporarySkill', 'age', 'random')),
+      mode TEXT NOT NULL CHECK (mode IN ('skill', 'temporarySkill', 'age', 'ageDescending', 'skillDescending', 'temporarySkillDescending', 'random')),
       event_date TEXT NOT NULL,
       team_count INTEGER NOT NULL CHECK (team_count BETWEEN 2 AND 16),
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -377,6 +377,7 @@ export function initializeDatabase(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS camp_gallery_images_public_idx
       ON camp_gallery_images(camp_id, is_public, uploaded_at DESC);
   `);
+  migrateGroupSessionModes(db);
   migrateBadgeEventResults(db);
   migrateRegistrationPortal(db);
   migrateTournamentSystemConstraint(db);
@@ -623,6 +624,31 @@ function migrateRegistrationPortal(db: Database.Database): void {
     if (!campaignColumns.some((existing) => existing.name === column)) {
       db.exec(`ALTER TABLE newsletter_campaigns ADD COLUMN ${column} ${definition}`);
     }
+  }
+}
+
+function migrateGroupSessionModes(db: Database.Database): void {
+  const schema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'group_sessions'")
+    .get() as { sql: string } | undefined;
+  if (!schema?.sql.includes("'temporarySkillDescending'")) {
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      CREATE TABLE group_sessions_new (
+        id TEXT PRIMARY KEY,
+        camp_id TEXT NOT NULL REFERENCES camps(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK (mode IN ('skill', 'temporarySkill', 'age', 'ageDescending', 'skillDescending', 'temporarySkillDescending', 'random')),
+        event_date TEXT NOT NULL,
+        team_count INTEGER NOT NULL CHECK (team_count BETWEEN 2 AND 16),
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO group_sessions_new (id, camp_id, name, mode, event_date, team_count, created_at, updated_at)
+        SELECT id, camp_id, name, mode, event_date, team_count, created_at, updated_at FROM group_sessions;
+      DROP TABLE group_sessions;
+      ALTER TABLE group_sessions_new RENAME TO group_sessions;
+      CREATE INDEX IF NOT EXISTS group_sessions_camp_idx ON group_sessions(camp_id, updated_at DESC);
+      PRAGMA foreign_keys = ON;`);
   }
 }
 

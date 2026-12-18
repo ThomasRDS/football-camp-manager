@@ -24,6 +24,14 @@ import {
   type RegistrationEmailType
 } from "./email-templates";
 import { renderNewsletterMarkdown, renderNewsletterPlainText } from "./newsletter-markdown";
+import { createBackup } from "./backup";
+import type { AppOptions, CampRecord, ParticipantRecord, UserRecord } from "./types";
+import {
+  asyncRoute, countAdmins, destroySession, invalidateUserSessions, isRealDate, likePattern,
+  regenerateSession, requireAdmin, requireAuth, requireCsrf, routeId
+} from "./helpers";
+import { buildTournamentPdf } from "./tournament-pdf";
+import type { EliminationBracket, TournamentMatch } from "./tournament-types";
 
 declare module "express-session" {
   interface SessionData {
@@ -31,70 +39,6 @@ declare module "express-session" {
     role?: "user" | "admin";
     csrfToken?: string;
   }
-}
-
-interface UserRecord {
-  id: string;
-  username: string;
-  password_hash: string;
-  role: "user" | "admin";
-}
-
-interface CampRecord {
-  id: string;
-  title: string;
-  location: string;
-  starts_on: string;
-  ends_on: string;
-  description: string;
-  member_fee_cents: number;
-  non_member_fee_cents: number;
-  daily_start: string;
-  daily_end: string;
-  max_participants: number | null;
-  logo_file_id: string | null;
-  is_public: number;
-  registration_open: number;
-  bank_transfer_enabled: number;
-  payment_recipient: string;
-  payment_iban: string;
-  payment_bic: string;
-  payment_reference: string;
-  payment_link_label: string;
-  payment_link_url: string;
-  cash_payment: number;
-  created_at: string;
-  updated_at: string;
-}
-
-interface ParticipantRecord {
-  id: string;
-  first_name: string;
-  last_name: string;
-  birth_date: string;
-  address: string;
-  email: string;
-  phone: string;
-  emergency_phone: string;
-  is_member: number;
-  is_coach: number;
-  preferred_foot: string;
-  favorite_club: string;
-  allergies: string;
-  food_notes: string;
-  notes: string;
-  created_at: string;
-  updated_at: string;
-}
-
-interface AppOptions {
-  db: Database.Database;
-  fileStore: LocalFileStore;
-  sessionSecret: string;
-  publicUrl?: string;
-  trustProxy?: number;
-  production?: boolean;
-  registrationMailer?: RegistrationMailer;
 }
 
 const timePattern = /^([01]\d|2[0-3]):(00|15|30|45)$/;
@@ -125,7 +69,7 @@ const scheduleActivityInput = z.object({
   message: "Trainer dürfen nicht doppelt zugewiesen werden.",
   path: ["coachIds"]
 });
-const groupModeSchema = z.enum(["skill", "temporarySkill", "age", "random"]);
+const groupModeSchema = z.enum(["skill", "temporarySkill", "age", "ageDescending", "skillDescending", "temporarySkillDescending", "random"]);
 const groupPreviewInput = z.object({
   name: z.string().trim().min(1).max(120).default("Neue Gruppierung"),
   mode: groupModeSchema,
@@ -580,6 +524,29 @@ export function createApplication(options: AppOptions): express.Express {
     standardHeaders: "draft-8",
     legacyHeaders: false,
     message: { error: "Zu viele Newsletter-Anfragen. Bitte später erneut versuchen." }
+  });
+
+  app.get("/healthz", (request, response) => {
+    response.json({ status: "ok", uptime: process.uptime() });
+  });
+
+  app.post("/api/admin/backup", requireAdmin(db), requireCsrf, asyncRoute(async (request, response) => {
+    const dataDirectory = path.resolve(process.env.CAMPS_DATA_DIR ?? ".data");
+    const result = await createBackup(dataDirectory, db);
+    response.json({
+      message: "Backup erstellt.",
+      databasePath: result.databasePath,
+      removedFiles: result.removedFiles
+    });
+  }));
+
+  app.get("/readyz", (request, response) => {
+    try {
+      db.prepare("SELECT 1").get();
+      response.json({ status: "ok", database: "connected" });
+    } catch {
+      response.status(503).json({ status: "error", database: "unreachable" });
+    }
   });
 
   app.get("/api/csrf", (request, response) => {
@@ -2408,7 +2375,10 @@ export function createApplication(options: AppOptions): express.Express {
     const pendingRegistrationRequestCount = (db.prepare(
       "SELECT COUNT(*) AS count FROM registration_requests WHERE status = 'pending'"
     ).get() as { count: number }).count;
-    const result: Record<string, number> = { campCount, participantCount, pendingRegistrationRequestCount };
+    const failedEmailCount = (db.prepare(
+      "SELECT COUNT(*) AS count FROM registration_email_outbox WHERE status = 'failed'"
+    ).get() as { count: number }).count;
+    const result: Record<string, number> = { campCount, participantCount, pendingRegistrationRequestCount, failedEmailCount };
     if (_request.query.campId && typeof _request.query.campId === "string") {
       const campId = _request.query.campId;
       const stats = db.prepare(`
@@ -3248,9 +3218,17 @@ export function createApplication(options: AppOptions): express.Express {
       COALESCE(SUM(CASE WHEN status = 'registered' AND payment_status = 'open' THEN fee_cents ELSE 0 END), 0) AS outstandingCents
       FROM registrations WHERE camp_id = ?`)
       .get(campId) as { paidFeesCents: number; outstandingCents: number };
+    const openRegistrations = db.prepare(`SELECT r.id, r.fee_cents AS feeCents, r.registered_at AS registeredAt,
+      p.first_name AS firstName, p.last_name AS lastName
+      FROM registrations r JOIN participants p ON p.id = r.participant_id
+      WHERE r.camp_id = ? AND r.status = 'registered' AND r.payment_status = 'open'
+      ORDER BY p.last_name, p.first_name`).all(campId) as {
+      id: string; feeCents: number; registeredAt: string; firstName: string; lastName: string;
+    }[];
     const actualIncomeCents = registrations.paidFeesCents + manual.incomeCents;
     response.json({
       entries,
+      openRegistrations,
       summary: {
         paidFeesCents: registrations.paidFeesCents,
         manualIncomeCents: manual.incomeCents,
@@ -3619,6 +3597,38 @@ export function createApplication(options: AppOptions): express.Express {
       .get(routeId(request, "campId")) as { startsOn: string; endsOn: string };
     if (parsed.data.startDate < camp.startsOn || parsed.data.startDate > camp.endsOn) {
       response.status(400).json({ error: "Der Turnierstart muss innerhalb des Camp-Zeitraums liegen." });
+      return;
+    }
+    const usedCourt = db.prepare(`SELECT MAX(court_number) AS maximum FROM tournament_matches
+      WHERE tournament_id = ? AND (home_score IS NOT NULL OR away_score IS NOT NULL)`)
+      .get(tournamentId) as { maximum: number | null };
+    if (usedCourt.maximum !== null && usedCourt.maximum > parsed.data.venueCount) {
+      response.status(400).json({ error: "Die Spielfeldanzahl kann nicht unter die bereits für Ergebnisse verwendeten Plätze reduziert werden." });
+      return;
+    }
+    db.prepare(`UPDATE tournaments SET venue_count = ?, match_duration_minutes = ?, break_minutes = ?,
+      start_date = ?, start_time = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+      .run(parsed.data.venueCount, parsed.data.matchDurationMinutes, parsed.data.breakMinutes,
+        parsed.data.startDate, parsed.data.startTime, tournamentId);
+    const unscoredMatches = db.prepare(`SELECT id FROM tournament_matches WHERE tournament_id = ?
+      AND home_score IS NULL AND away_score IS NULL ORDER BY match_number`).all(tournamentId) as { id: string }[];
+    const updateCourt = db.prepare("UPDATE tournament_matches SET court_number = ? WHERE id = ?");
+    unscoredMatches.forEach((match, index) => updateCourt.run(index % parsed.data.venueCount + 1, match.id));
+    assignTournamentSchedule(db, tournamentId);
+    response.json(loadTournament(db, tournamentId));
+  });
+
+  app.put("/api/tournaments/:id/schedule", requireAuth, requireCsrf, (request, response) => {
+    const tournamentId = routeId(request, "id");
+    const parsed = tournamentScheduleInput.safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({ error: parsed.error.issues[0]?.message ?? "Ungültige Zeitplanung." });
+      return;
+    }
+    const tournament = db.prepare("SELECT id FROM tournaments WHERE id = ? AND camp_id IS NULL")
+      .get(tournamentId);
+    if (!tournament) {
+      response.status(404).json({ error: "Turnier nicht gefunden." });
       return;
     }
     const usedCourt = db.prepare(`SELECT MAX(court_number) AS maximum FROM tournament_matches
@@ -5022,69 +5032,6 @@ function createSqliteSessionStore(db: Database.Database): session.Store {
   })();
 }
 
-function requireAuth(request: Request, response: Response, next: NextFunction): void {
-  if (!request.session.userId) {
-    response.status(401).json({ error: "Anmeldung erforderlich." });
-    return;
-  }
-  next();
-}
-
-function requireAdmin(db: Database.Database) {
-  return (request: Request, response: Response, next: NextFunction): void => {
-    if (!request.session.userId) {
-      response.status(401).json({ error: "Anmeldung erforderlich." });
-      return;
-    }
-    const user = db.prepare("SELECT role FROM users WHERE id = ?").get(request.session.userId) as
-      { role: string } | undefined;
-    if (!user) {
-      response.status(401).json({ error: "Sitzung ist nicht mehr gültig." });
-      return;
-    }
-    if (user.role !== "admin") {
-      response.status(403).json({ error: "Administratorrechte erforderlich." });
-      return;
-    }
-    next();
-  };
-}
-
-function requireCsrf(request: Request, response: Response, next: NextFunction): void {
-  if (!request.session.csrfToken || request.headers["x-csrf-token"] !== request.session.csrfToken) {
-    response.status(403).json({ error: "Ungültiges oder fehlendes CSRF-Token." });
-    return;
-  }
-  next();
-}
-
-function countAdmins(db: Database.Database): number {
-  return (db.prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'admin'").get() as { count: number }).count;
-}
-
-function invalidateUserSessions(db: Database.Database, userId: string): void {
-  const sessions = db.prepare("SELECT sid, sess FROM sessions").all() as { sid: string; sess: string }[];
-  const remove = db.prepare("DELETE FROM sessions WHERE sid = ?");
-  for (const row of sessions) {
-    const data = JSON.parse(row.sess) as { userId?: string };
-    if (data.userId === userId) remove.run(row.sid);
-  }
-}
-
-function asyncRoute(handler: (request: Request, response: Response) => Promise<void>) {
-  return (request: Request, response: Response, next: NextFunction): void => {
-    void handler(request, response).catch(next);
-  };
-}
-
-function regenerateSession(request: Request): Promise<void> {
-  return new Promise((resolve, reject) => request.session.regenerate((error) => error ? reject(error) : resolve()));
-}
-
-function destroySession(request: Request): Promise<void> {
-  return new Promise((resolve, reject) => request.session.destroy((error) => error ? reject(error) : resolve()));
-}
-
 function listCamps(db: Database.Database) {
   return (db.prepare("SELECT * FROM camps ORDER BY starts_on, title").all() as CampRecord[]).map(toCampDto);
 }
@@ -5099,12 +5046,6 @@ function campHasCapacity(db: Database.Database, campId: string, maximum: number 
   const { count } = db.prepare(`SELECT COUNT(*) AS count FROM registrations
     WHERE camp_id = ? AND status = 'registered'`).get(campId) as { count: number };
   return count < maximum;
-}
-
-function routeId(request: Request, key: string): string {
-  const id = request.params[key];
-  if (typeof id !== "string") throw new Error("Ungültige Camp-ID.");
-  return id;
 }
 
 interface ScheduleCamp {
@@ -5851,12 +5792,6 @@ function loadWorldCupGroups(db: Database.Database, tournamentId: string) {
   });
 }
 
-type TournamentMatch = {
-  id: string; bracket: EliminationBracket | "groups" | "thirdPlace"; round: number; number: number;
-  groupNumber: number | null; homeTeamId: string; homeTeam: string; awayTeamId: string; awayTeam: string;
-  homeScore: number | null; awayScore: number | null; court: number; scheduledAt: string | null;
-};
-
 function assignTournamentSchedule(db: Database.Database, tournamentId: string): void {
   const settings = db.prepare(`SELECT system, venue_count AS venueCount,
     match_duration_minutes AS matchDurationMinutes, break_minutes AS breakMinutes,
@@ -6065,8 +6000,6 @@ function createNextKnockoutRound(
   });
   create();
 }
-
-type EliminationBracket = "winners" | "losers" | "final";
 
 type BracketRoundState = {
   winners: string[];
@@ -6615,215 +6548,6 @@ function buildTournamentCsv(tournament: TournamentData): string {
   return `\uFEFF${rows.map((row) => row.map((value) => csvCell(String(value))).join(";")).join("\r\n")}\r\n`;
 }
 
-function buildTournamentPdf(
-  tournament: TournamentData,
-  camp: { title: string; location: string },
-  logo?: Buffer
-): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: "A4", layout: "landscape", margin: 36 });
-    const chunks: Buffer[] = [];
-    doc.on("data", (chunk: Buffer) => chunks.push(chunk));
-    doc.once("end", () => resolve(Buffer.concat(chunks)));
-    doc.once("error", reject);
-
-    const margin = 36;
-    const contentWidth = doc.page.width - margin * 2;
-    const footerY = doc.page.height - margin - 12;
-    const contentBottom = footerY - 18;
-    const drawPageHeader = () => {
-      doc.save();
-      doc.fillColor("#f1f7f2").rect(0, 0, doc.page.width, 91).fill();
-      let titleX = margin;
-      if (logo) {
-        doc.image(logo, margin, 16, { fit: [54, 54], align: "center", valign: "center" });
-        titleX += 68;
-      }
-      doc.font("Helvetica-Bold").fontSize(9).fillColor("#47705a")
-        .text(camp.title, titleX, 15, { width: contentWidth - (titleX - margin), lineBreak: false });
-      doc.font("Helvetica-Bold").fontSize(20).fillColor("#153f2b")
-        .text(tournament.name, titleX, 31, { width: contentWidth - (titleX - margin), lineBreak: false });
-      doc.font("Helvetica").fontSize(9).fillColor("#44534a")
-        .text(`${camp.location}  ·  ${tournamentSystemLabel(tournament.system)}  ·  ${formatTournamentDate(tournament.startDate)}`,
-          titleX, 61, { width: contentWidth - (titleX - margin), lineBreak: false });
-      doc.restore();
-      doc.y = 108;
-    };
-    const drawPageFooter = () => {
-      const previousY = doc.y;
-      doc.save();
-      doc.strokeColor("#dce6de").moveTo(margin, footerY - 9).lineTo(doc.page.width - margin, footerY - 9).stroke();
-      doc.font("Helvetica").fontSize(8).fillColor("#647368")
-        .text(`${camp.title}  ·  ${tournament.name}`, margin, footerY, { width: contentWidth, lineBreak: false });
-      doc.restore();
-      doc.y = previousY;
-    };
-    doc.on("pageAdded", () => {
-      drawPageHeader();
-      drawPageFooter();
-    });
-    drawPageHeader();
-    drawPageFooter();
-
-    const ensureSpace = (height: number) => {
-      if (doc.y + height > contentBottom) doc.addPage();
-    };
-    const sectionHeading = (title: string) => {
-      ensureSpace(38);
-      doc.moveDown(0.35);
-      doc.font("Helvetica-Bold").fontSize(13).fillColor("#153f2b").text(title);
-      doc.moveDown(0.35);
-    };
-    const shorten = (value: string, width: number, fontSize: number) => {
-      doc.fontSize(fontSize);
-      if (doc.widthOfString(value) <= width - 10) return value;
-      let shortened = value;
-      while (shortened.length && doc.widthOfString(`${shortened}...`) > width - 10) {
-        shortened = shortened.slice(0, -1);
-      }
-      return `${shortened}...`;
-    };
-    const drawTable = (
-      title: string,
-      columns: { label: string; width: number }[],
-      rows: string[][]
-    ) => {
-      sectionHeading(title);
-      const rowHeight = 22;
-      const drawColumnHeader = () => {
-        let x = margin;
-        const y = doc.y;
-        doc.save();
-        doc.fillColor("#1c5838").rect(margin, y, contentWidth, rowHeight).fill();
-        doc.font("Helvetica-Bold").fontSize(8).fillColor("#ffffff");
-        columns.forEach((column) => {
-          const width = contentWidth * column.width;
-          doc.text(shorten(column.label, width, 8), x + 5, y + 7, { width: width - 10, lineBreak: false });
-          x += width;
-        });
-        doc.restore();
-        doc.y = y + rowHeight;
-      };
-      ensureSpace(rowHeight * 2);
-      drawColumnHeader();
-      rows.forEach((row, rowIndex) => {
-        if (doc.y + rowHeight > contentBottom) {
-          doc.addPage();
-          drawColumnHeader();
-        }
-        let x = margin;
-        const y = doc.y;
-        doc.save();
-        doc.fillColor(rowIndex % 2 === 0 ? "#f5f8f5" : "#ffffff")
-          .rect(margin, y, contentWidth, rowHeight).fill();
-        doc.font("Helvetica").fontSize(8).fillColor("#24352b");
-        columns.forEach((column, columnIndex) => {
-          const width = contentWidth * column.width;
-          const value = row[columnIndex] ?? "";
-          doc.text(shorten(value, width, 8), x + 5, y + 7, { width: width - 10, lineBreak: false });
-          x += width;
-        });
-        doc.restore();
-        doc.y = y + rowHeight;
-      });
-      doc.y += 8;
-    };
-    const standingsColumns = [
-      { label: "Platz", width: 0.08 }, { label: "Team", width: 0.27 },
-      { label: "Sp.", width: 0.08 }, { label: "S", width: 0.08 },
-      { label: "U", width: 0.08 }, { label: "N", width: 0.08 },
-      { label: "Tore", width: 0.13 }, { label: "Diff.", width: 0.11 },
-      { label: "Pkt.", width: 0.09 }
-    ];
-    const groupStandingsColumns = [
-      { label: "Platz", width: 0.07 }, { label: "Team", width: 0.22 },
-      { label: "Sp.", width: 0.07 }, { label: "S", width: 0.07 },
-      { label: "U", width: 0.07 }, { label: "N", width: 0.07 },
-      { label: "Tore", width: 0.12 }, { label: "Diff.", width: 0.1 },
-      { label: "Pkt.", width: 0.08 }, { label: "Weiter", width: 0.13 }
-    ];
-    const standingsRows = (rows: {
-      rankLabel?: string; name: string; played: number; wins: number; draws: number; losses: number;
-      goalsFor: number; goalsAgainst: number; goalDifference: number; points: number;
-    }[]) => rows.map((row, index) => [
-      row.rankLabel ?? String(index + 1), row.name, String(row.played), String(row.wins),
-      String(row.draws), String(row.losses), `${row.goalsFor}:${row.goalsAgainst}`,
-      String(row.goalDifference), String(row.points)
-    ]);
-
-    doc.font("Helvetica").fontSize(10).fillColor("#26372d")
-      .text(`Turniertag ${formatTournamentDate(tournament.startDate)} ab ${tournament.startTime} Uhr  ·  ` +
-        `${tournament.teams.length} Teams  ·  ${tournament.venueCount} Plätze  ·  ` +
-        `${tournament.matchDurationMinutes} Minuten Spielzeit + ${tournament.breakMinutes} Minuten Puffer`, margin, doc.y, {
-          width: contentWidth
-        });
-    doc.moveDown(0.8);
-
-    if (tournament.system === "worldCup") {
-      const selectedTeams = new Set(tournament.knockoutTeamIds);
-      for (const group of tournament.groups) {
-        const groupRows = group.standings.map((row, index) => [
-          String(index + 1), row.name, String(row.played), String(row.wins), String(row.draws),
-          String(row.losses), `${row.goalsFor}:${row.goalsAgainst}`, String(row.goalDifference),
-          String(row.points), tournament.knockoutStarted && selectedTeams.has(row.teamId) ? "Ja"
-            : tournament.knockoutStarted ? "Nein" : "—"
-        ]);
-        drawTable(`Gruppenphase · ${group.name}`, groupStandingsColumns, groupRows);
-      }
-    } else if (tournament.system === "roundRobin") {
-      drawTable("Ligatabelle", standingsColumns, standingsRows(tournament.standings));
-    }
-
-    if (tournament.byes.length) {
-      drawTable("Freilose / automatische Fortschreibung", [
-        { label: "Pfad", width: 0.24 }, { label: "Runde", width: 0.18 },
-        { label: "Team", width: 0.42 }, { label: "Status", width: 0.16 }
-      ], tournament.byes.map((bye) => [
-        tournamentMatchPhaseName(bye.bracket), String(bye.round), bye.name, "Direkt weiter"
-      ]));
-    }
-
-    if (tournament.matches.length) {
-      drawTable("Spielplan und Ergebnisse", [
-        { label: "Phase", width: 0.12 }, { label: "Gruppe", width: 0.08 },
-        { label: "Runde", width: 0.06 }, { label: "Nr.", width: 0.06 },
-        { label: "Heim", width: 0.17 }, { label: "Ergebnis", width: 0.09 },
-        { label: "Gast", width: 0.17 }, { label: "Status", width: 0.09 },
-        { label: "Platz", width: 0.06 }, { label: "Geplant", width: 0.10 }
-      ], tournament.matches.map((match) => [
-        tournamentMatchPhaseName(match.bracket, tournament.system, match.round),
-        match.groupNumber === null ? "" : String.fromCharCode(64 + match.groupNumber),
-        String(match.round),
-        String(match.number),
-        match.homeTeam,
-        match.homeScore === null ? "–" : `${match.homeScore}:${match.awayScore}`,
-        match.awayTeam,
-        match.homeScore === null ? "Offen" : "Beendet",
-        String(match.court),
-        match.scheduledAt?.replace("T", " ") ?? ""
-      ]));
-    } else {
-      sectionHeading("Spielplan");
-      doc.font("Helvetica").fontSize(9).fillColor("#526057").text("Der Spielplan wurde noch nicht erzeugt.");
-    }
-
-    if (tournament.complete) {
-      const finalRows = tournament.finalStandings.map((row) => [
-        row.rankLabel, row.name, String(row.played), String(row.wins), String(row.draws),
-        String(row.losses), `${row.goalsFor}:${row.goalsAgainst}`, String(row.goalDifference),
-        String(row.points), ""
-      ]);
-      drawTable(`Abschlusstabelle${tournament.winner ? ` · Sieger: ${tournament.winner}` : ""}`,
-        standingsColumns, finalRows);
-    }
-    doc.end();
-  });
-}
-
-function formatTournamentDate(date: string): string {
-  return formatGermanDate(date);
-}
-
 function estimateTournamentDuration(
   matches: TournamentMatch[],
   byes: { bracket: string; teamId: string }[],
@@ -7057,7 +6781,7 @@ function saveGroupSession(
       return;
     }
   }
-  if (parsed.data.mode === "temporarySkill" &&
+  if ((parsed.data.mode === "temporarySkill" || parsed.data.mode === "temporarySkillDescending") &&
       parsed.data.teams.some((team) => team.members.some((member) => member.temporarySkill === null))) {
     response.status(400).json({ error: "Für alle Teilnehmenden wird im temporären Skill-Modus eine Einschätzung benötigt." });
     return;
@@ -7132,16 +6856,6 @@ function toParticipantDto(person: ParticipantRecord) {
     createdAt: person.created_at,
     updatedAt: person.updated_at
   };
-}
-
-function likePattern(value: string): string {
-  return `%${value.replace(/[\\%_]/g, "\\$&")}%`;
-}
-
-function isRealDate(value: string): boolean {
-  const [year, month, day] = value.split("-").map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
 function isRegistrationCheckedIn(db: Database.Database, registrationId: string, attendanceDate: string): boolean {
