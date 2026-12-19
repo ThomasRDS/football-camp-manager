@@ -1,4 +1,5 @@
 import Database from "better-sqlite3";
+import { randomUUID } from "node:crypto";
 
 export function initializeDatabase(db: Database.Database): void {
   db.pragma("foreign_keys = ON");
@@ -392,6 +393,7 @@ export function initializeDatabase(db: Database.Database): void {
   `);
   migrateCampGallerySettings(db);
   migrateCaregiverRole(db);
+  migrateStaffParticipantSeparation(db);
   migrateGroupSessionOptions(db);
   migrateGroupSessionModes(db);
   migrateGroupMembersCoaches(db);
@@ -678,6 +680,25 @@ function migrateCaregiverRole(db: Database.Database): void {
   if (!columns.some((column) => column.name === "is_caregiver")) {
     db.exec("ALTER TABLE participants ADD COLUMN is_caregiver INTEGER NOT NULL DEFAULT 0 CHECK (is_caregiver IN (0, 1))");
   }
+}
+
+function migrateStaffParticipantSeparation(db: Database.Database): void {
+  const registrations = db.prepare(`
+    SELECT r.id, r.participant_id AS participantId, r.camp_id AS campId
+    FROM registrations r JOIN participants p ON p.id = r.participant_id
+    WHERE r.status = 'registered' AND (p.is_coach = 1 OR p.is_caregiver = 1)
+  `).all() as { id: string; participantId: string; campId: string }[];
+  if (!registrations.length) return;
+  const cancel = db.transaction(() => {
+    for (const registration of registrations) {
+      db.prepare("UPDATE registrations SET status = 'cancelled' WHERE id = ?").run(registration.id);
+      db.prepare(`INSERT INTO participant_logs
+        (id, participant_id, event, detail, occurred_at)
+        VALUES (?, ?, 'camp_cancellation', 'Aktive Camp-Anmeldung durch die automatische Rollenbereinigung beendet', CURRENT_TIMESTAMP)`)
+        .run(randomUUID(), registration.participantId);
+    }
+  });
+  cancel();
 }
 
 function migrateGroupMembersCoaches(db: Database.Database): void {

@@ -2165,6 +2165,7 @@ export function createApplication(options: AppOptions): express.Express {
         birth_date AS birthDate, email
         FROM participants WHERE birth_date = ? AND lower(first_name) = lower(?)
           AND lower(last_name) = lower(?)
+          AND is_coach = 0 AND is_caregiver = 0
         ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE`)
         .all(registrationRequest.childBirthDate, registrationRequest.childFirstName, registrationRequest.childLastName)
     }));
@@ -2234,13 +2235,19 @@ export function createApplication(options: AppOptions): express.Express {
         }
         if (parsed.data.participantId) {
           const participant = db.prepare(`SELECT id, first_name AS firstName, last_name AS lastName,
-            birth_date AS birthDate, is_member AS isMember FROM participants WHERE id = ?`)
+            birth_date AS birthDate, is_member AS isMember, is_coach AS isCoach,
+            is_caregiver AS isCaregiver FROM participants WHERE id = ?`)
             .get(parsed.data.participantId) as {
               id: string; firstName: string; lastName: string; birthDate: string; isMember: number;
+              isCoach: number; isCaregiver: number;
             } | undefined;
           if (!participant || !sameRegistrationIdentity(participant, registrationRequest)) {
             throw new RegistrationDecisionError(400,
               "Das gewählte Teilnehmerprofil stimmt nicht mit Name, Vorname und Geburtsdatum der Anfrage überein.");
+          }
+          if (participant.isCoach === 1 || participant.isCaregiver === 1) {
+            throw new RegistrationDecisionError(409,
+              "Dieses Profil ist als Trainer oder Betreuer hinterlegt und kann nicht als Teilnehmende/r angemeldet werden.");
           }
           participantId = participant.id;
           db.prepare(`UPDATE participants SET is_member = ?, preferred_foot = ?, favorite_club = ?,
@@ -2816,6 +2823,7 @@ export function createApplication(options: AppOptions): express.Express {
       p.first_name AS firstName, p.last_name AS lastName
       FROM registrations r JOIN participants p ON p.id = r.participant_id
       WHERE r.camp_id = ? AND r.status = 'registered'
+        AND p.is_coach = 0 AND p.is_caregiver = 0
       ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`)
       .all(campId) as { participantId: string; firstName: string; lastName: string }[];
     response.json({
@@ -3062,7 +3070,17 @@ export function createApplication(options: AppOptions): express.Express {
     }
     const participantId = routeId(request, "id");
     const input = parsed.data;
-    if (!input.isCoach && !input.isCaregiver) {
+    if (input.isCoach || input.isCaregiver) {
+      const activeRegistration = db.prepare(`SELECT id FROM registrations
+        WHERE participant_id = ? AND status = 'registered' LIMIT 1`)
+        .get(participantId);
+      if (activeRegistration) {
+        response.status(409).json({
+          error: "Eine Person mit aktiver Camp-Anmeldung kann nicht Trainer/in oder Betreuer/in werden. Entferne zuerst die Camp-Anmeldung."
+        });
+        return;
+      }
+    } else {
       const assignment = db.prepare(`SELECT
         EXISTS(SELECT 1 FROM schedule_activity_coaches WHERE coach_id = ?) OR
         EXISTS(SELECT 1 FROM camp_day_coaches WHERE coach_id = ?) AS assigned`)
@@ -3432,8 +3450,10 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(400).json({ error: "Bitte ein gültiges Teilnehmerprofil auswählen." });
       return;
     }
-    const participant = db.prepare("SELECT id, is_member FROM participants WHERE id = ?")
-      .get(parsed.data.participantId) as { id: string; is_member: number } | undefined;
+    const participant = db.prepare("SELECT id, is_member, is_coach, is_caregiver FROM participants WHERE id = ?")
+      .get(parsed.data.participantId) as {
+        id: string; is_member: number; is_coach: number; is_caregiver: number;
+      } | undefined;
     const camp = db.prepare(`SELECT title, member_fee_cents, non_member_fee_cents,
       max_participants AS maxParticipants FROM camps WHERE id = ?`)
       .get(campId) as {
@@ -3441,6 +3461,10 @@ export function createApplication(options: AppOptions): express.Express {
       } | undefined;
     if (!participant || !camp) {
       response.status(404).json({ error: !camp ? "Camp nicht gefunden." : "Teilnehmerprofil nicht gefunden." });
+      return;
+    }
+    if (participant.is_coach === 1 || participant.is_caregiver === 1) {
+      response.status(409).json({ error: "Trainerinnen, Trainer, Betreuerinnen und Betreuer können nicht als Teilnehmende angemeldet werden." });
       return;
     }
     const isMember = participant.is_member === 1;
@@ -5883,6 +5907,7 @@ function listActiveGroupCandidates(db: Database.Database, campId: string, eventD
       ORDER BY event.recorded_at DESC, event.id DESC LIMIT 1) = 'check_in' THEN 1 ELSE 0 END AS isPresent
     FROM registrations r JOIN participants p ON p.id = r.participant_id
     WHERE r.camp_id = ? AND r.status = 'registered'
+      AND p.is_coach = 0 AND p.is_caregiver = 0
       AND (? = 1 OR (SELECT event_type FROM camp_attendance_events event
         WHERE event.registration_id = r.id AND event.attendance_date = ?
         ORDER BY event.recorded_at DESC, event.id DESC LIMIT 1) = 'check_in')
@@ -5913,7 +5938,8 @@ function getActiveGroupCandidates(
     p.first_name AS firstName, p.last_name AS lastName, p.birth_date AS birthDate,
     r.skill, NULL AS temporarySkill
     FROM registrations r JOIN participants p ON p.id = r.participant_id
-    WHERE r.camp_id = ? AND r.status = 'registered' AND r.id IN (${placeholders})
+    WHERE r.camp_id = ? AND r.status = 'registered' AND p.is_coach = 0 AND p.is_caregiver = 0
+      AND r.id IN (${placeholders})
       AND (? = 1 OR (SELECT event_type FROM camp_attendance_events event
         WHERE event.registration_id = r.id AND event.attendance_date = ?
         ORDER BY event.recorded_at DESC, event.id DESC LIMIT 1) = 'check_in')`)

@@ -2297,6 +2297,7 @@ function renderParticipantForm(person = null, returnToCamp = null) {
         <label class="check-field field"><input type="checkbox" name="isMember" ${person?.isMember ? "checked" : ""}> Vereinsmitglied</label>
         <label class="check-field field"><input type="checkbox" name="isCoach" ${person?.isCoach ? "checked" : ""}> Trainer/in</label>
         <label class="check-field field"><input type="checkbox" name="isCaregiver" ${person?.isCaregiver ? "checked" : ""}> Betreuer/in</label>
+        <p class="muted field full">Trainer und Betreuer können nicht zugleich für ein Camp als Teilnehmende angemeldet sein.</p>
         <div class="field"><label for="preferredFoot">Lieblingsfuß (optional)</label><select id="preferredFoot" name="preferredFoot">
           <option value="">Keine Angabe</option>${["links", "rechts", "beidseitig"].map((foot) => `<option value="${foot}" ${person?.preferredFoot === foot ? "selected" : ""}>${foot[0].toUpperCase()}${foot.slice(1)}</option>`).join("")}
         </select></div>
@@ -2537,7 +2538,8 @@ async function renderCampRegistrations(campId) {
   ]);
   const active = result.registrations.filter((row) => row.status === "registered");
   const already = new Set(active.map((row) => row.participantId));
-  const available = pool.participants.filter((person) => !already.has(person.id));
+  const available = pool.participants.filter((person) =>
+    !already.has(person.id) && !person.isCoach && !person.isCaregiver);
   const paidCents = active.filter((row) => row.paymentStatus === "paid").reduce((sum, row) => sum + row.feeCents, 0);
   let registrationSearch = "";
   let registrationSort = "name";

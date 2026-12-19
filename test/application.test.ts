@@ -1468,8 +1468,9 @@ test("camps manage badge events and participant results with CSV export", async 
     isCoach: false
   }).expect(201);
   const participantId = participant.body.participant.id as string;
-  await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
+  const registration = await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
     .send({ participantId }).expect(201);
+  const registrationId = registration.body.registration.id as string;
   const created = await agent.post(`/api/camps/${campId}/badge-events`).set("X-CSRF-Token", token)
     .send({ name: "Prüfung", eventDate: "2026-07-05" }).expect(201);
   const eventId = created.body.id as string;
@@ -2689,6 +2690,54 @@ test("users can change passwords and admins can issue one-time temporary passwor
   assert.notEqual(secondReset.body.temporaryPassword, temporary.body.temporaryPassword);
   await request.agent(app).post("/api/auth/login")
     .send({ username: "password.user", password: temporary.body.temporaryPassword }).expect(401);
+});
+
+test("participants and staff roles are mutually exclusive", async () => {
+  await signIn();
+  const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
+    title: "Rollen-Camp",
+    location: "Testplatz",
+    startsOn: "2026-10-01",
+    endsOn: "2026-10-03",
+    memberFee: 0,
+    nonMemberFee: 0,
+    dailyStart: "08:00",
+    dailyEnd: "17:00",
+    isPublic: false
+  }).expect(201);
+  const campId = camp.body.camp.id as string;
+  const participant = await agent.post("/api/participants").set("X-CSRF-Token", token).send({
+    firstName: "Mia",
+    lastName: "Rolle",
+    birthDate: "2014-05-10",
+    isMember: false,
+    isCoach: false,
+    isCaregiver: false
+  }).expect(201);
+  const participantId = participant.body.participant.id as string;
+  const registration = await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
+    .send({ participantId }).expect(201);
+  const registrationId = registration.body.registration.id as string;
+
+  await agent.put(`/api/participants/${participantId}`).set("X-CSRF-Token", token).send({
+    firstName: "Mia",
+    lastName: "Rolle",
+    birthDate: "2014-05-10",
+    isMember: false,
+    isCoach: true,
+    isCaregiver: false
+  }).expect(409);
+
+  const staff = await agent.post("/api/participants").set("X-CSRF-Token", token).send({
+    firstName: "Alex",
+    lastName: "Personal",
+    birthDate: "1990-01-01",
+    isMember: false,
+    isCoach: false,
+    isCaregiver: true
+  }).expect(201);
+  await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
+    .send({ participantId: staff.body.participant.id }).expect(409);
 });
 
 test("trainer and caregiver attendance matrix applies to camp days", async () => {
