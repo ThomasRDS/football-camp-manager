@@ -193,11 +193,14 @@ export function initializeDatabase(db: Database.Database): void {
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
       team_id TEXT NOT NULL,
-      registration_id TEXT NOT NULL REFERENCES registrations(id) ON DELETE RESTRICT,
+      registration_id TEXT REFERENCES registrations(id) ON DELETE RESTRICT,
+      participant_id TEXT REFERENCES participants(id) ON DELETE RESTRICT,
       temporary_skill INTEGER CHECK (temporary_skill BETWEEN 1 AND 10),
       member_order INTEGER NOT NULL,
       FOREIGN KEY (team_id, session_id) REFERENCES group_teams(id, session_id) ON DELETE CASCADE,
+      CHECK ((registration_id IS NULL) != (participant_id IS NULL)),
       UNIQUE (session_id, registration_id),
+      UNIQUE (session_id, participant_id),
       UNIQUE (team_id, member_order)
     );
     CREATE INDEX IF NOT EXISTS group_members_team_idx ON group_members(team_id, member_order);
@@ -389,6 +392,7 @@ export function initializeDatabase(db: Database.Database): void {
   migrateCampGallerySettings(db);
   migrateGroupSessionOptions(db);
   migrateGroupSessionModes(db);
+  migrateGroupMembersCoaches(db);
   migrateBadgeEventResults(db);
   migrateRegistrationPortal(db);
   migrateCampMarketingSettings(db);
@@ -664,6 +668,41 @@ function migrateCampMarketingSettings(db: Database.Database): void {
     if (!columns.some((existing) => existing.name === column)) {
       db.exec(`ALTER TABLE camps ADD COLUMN ${column} ${definition}`);
     }
+  }
+}
+
+function migrateGroupMembersCoaches(db: Database.Database): void {
+  const columns = db.pragma("table_info(group_members)") as { name: string }[];
+  if (columns.some((column) => column.name === "participant_id")) return;
+  db.pragma("foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE group_members_new (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          team_id TEXT NOT NULL,
+          registration_id TEXT REFERENCES registrations(id) ON DELETE RESTRICT,
+          participant_id TEXT REFERENCES participants(id) ON DELETE RESTRICT,
+          temporary_skill INTEGER CHECK (temporary_skill BETWEEN 1 AND 10),
+          member_order INTEGER NOT NULL,
+          FOREIGN KEY (team_id, session_id) REFERENCES group_teams(id, session_id) ON DELETE CASCADE,
+          CHECK ((registration_id IS NULL) != (participant_id IS NULL)),
+          UNIQUE (session_id, registration_id),
+          UNIQUE (session_id, participant_id),
+          UNIQUE (team_id, member_order)
+        );
+        INSERT INTO group_members_new
+          (id, session_id, team_id, registration_id, participant_id, temporary_skill, member_order)
+          SELECT id, session_id, team_id, registration_id, NULL, temporary_skill, member_order
+          FROM group_members;
+        DROP TABLE group_members;
+        ALTER TABLE group_members_new RENAME TO group_members;
+        CREATE INDEX IF NOT EXISTS group_members_team_idx ON group_members(team_id, member_order);
+      `);
+    })();
+  } finally {
+    db.pragma("foreign_keys = ON");
   }
 }
 

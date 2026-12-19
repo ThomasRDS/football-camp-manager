@@ -76,15 +76,23 @@ const groupPreviewInput = z.object({
   eventDate: z.string().regex(datePattern).refine(isRealDate, "Bitte ein gültiges Datum eingeben."),
   teamCount: z.number().int().min(2).max(16),
   includeAbsent: z.boolean().default(false),
-  registrationIds: z.array(z.string().uuid()).min(1).max(300),
+  registrationIds: z.array(z.string().uuid()).max(300).default([]),
+  participantIds: z.array(z.string().uuid()).max(300).default([]),
   temporarySkills: z.array(z.object({
-    registrationId: z.string().uuid(),
+    registrationId: z.string().uuid().optional(),
+    participantId: z.string().uuid().optional(),
     skill: z.number().int().min(1).max(10)
   })).max(300).default([])
+}).refine((input) => input.registrationIds.length + input.participantIds.length > 0, {
+  message: "Wähle mindestens eine Person oder einen Trainer aus.",
+  path: ["registrationIds"]
 }).refine((input) => new Set(input.registrationIds).size === input.registrationIds.length, {
   message: "Teilnehmende dürfen nicht doppelt ausgewählt werden.",
   path: ["registrationIds"]
-}).refine((input) => new Set(input.temporarySkills.map((entry) => entry.registrationId)).size === input.temporarySkills.length, {
+}).refine((input) => new Set(input.participantIds).size === input.participantIds.length, {
+  message: "Trainer dürfen nicht doppelt ausgewählt werden.",
+  path: ["participantIds"]
+}).refine((input) => new Set(input.temporarySkills.map((entry) => entry.registrationId ?? entry.participantId)).size === input.temporarySkills.length, {
   message: "Temporäre Skills dürfen pro Anmeldung nur einmal angegeben werden.",
   path: ["temporarySkills"]
 });
@@ -97,18 +105,22 @@ const groupSaveInput = z.object({
   teams: z.array(z.object({
     name: z.string().trim().min(1).max(80),
     members: z.array(z.object({
-      registrationId: z.string().uuid(),
+      registrationId: z.string().uuid().nullable().optional(),
+      participantId: z.string().uuid().nullable().optional(),
       temporarySkill: z.number().int().min(1).max(10).nullable()
+    }).refine((member) => (Boolean(member.registrationId) !== Boolean(member.participantId)), {
+      message: "Jedes Gruppenmitglied benötigt genau eine Teilnehmer- oder Trainer-ID."
     })).max(300)
   })).min(2).max(16)
 }).refine((input) => input.teams.length === input.teamCount, {
   message: "Die Teamanzahl stimmt nicht mit der Konfiguration überein.",
   path: ["teams"]
 }).refine((input) => {
-  const ids = input.teams.flatMap((team) => team.members.map((member) => member.registrationId));
+  const ids = input.teams.flatMap((team) => team.members.map((member) =>
+    member.registrationId ? `r:${member.registrationId}` : `p:${member.participantId}`));
   return new Set(ids).size === ids.length;
 }, {
-  message: "Jede Anmeldung darf nur einem Team zugewiesen werden.",
+  message: "Jede Anmeldung oder jeder Trainer darf nur einem Team zugewiesen werden.",
   path: ["teams"]
 });
 const tournamentInput = z.object({
@@ -3443,8 +3455,16 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     const includeAbsent = request.query.includeAbsent === "true";
+    const includeCoaches = request.query.includeCoaches === "true";
     const participants = listActiveGroupCandidates(db, campId, dateValue, includeAbsent);
-    response.json({ date: dateValue, sessions, participants });
+    const coaches = includeCoaches
+      ? db.prepare(`SELECT p.id AS participantId, p.first_name AS firstName, p.last_name AS lastName,
+          p.birth_date AS birthDate, p.phone, 5 AS skill, NULL AS temporarySkill, 0 AS isPresent,
+          NULL AS registrationId
+        FROM participants p WHERE p.is_coach = 1
+        ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`).all()
+      : [];
+    response.json({ date: dateValue, sessions, participants, coaches });
   });
 
   app.post("/api/camps/:id/groups/preview", requireAuth, requireCsrf, (request, response) => {
@@ -3460,22 +3480,31 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(camp ? 400 : 404).json({ error: rangeError });
       return;
     }
-    const requestedSkills = new Map(parsed.data.temporarySkills.map((entry) => [entry.registrationId, entry.skill]));
-    const candidates = getActiveGroupCandidates(
+    const requestedSkills = new Map(parsed.data.temporarySkills.map((entry) =>
+      [entry.registrationId ?? entry.participantId, entry.skill]));
+    const activeCandidates = getActiveGroupCandidates(
       db, campId, parsed.data.registrationIds, parsed.data.eventDate, parsed.data.includeAbsent
     );
-    if (candidates.length !== parsed.data.registrationIds.length) {
+    const coaches = parsed.data.participantIds.length
+      ? db.prepare(`SELECT p.id AS participantId, p.first_name AS firstName, p.last_name AS lastName,
+          p.birth_date AS birthDate, 5 AS skill, NULL AS temporarySkill,
+          NULL AS registrationId
+        FROM participants p WHERE p.is_coach = 1 AND p.id IN (${parsed.data.participantIds.map(() => "?").join(", ")})
+        ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`).all(...parsed.data.participantIds)
+      : [];
+    if (activeCandidates.length !== parsed.data.registrationIds.length || coaches.length !== parsed.data.participantIds.length) {
       response.status(400).json({
         error: parsed.data.includeAbsent
-          ? "Alle ausgewählten Personen müssen für dieses Camp aktiv angemeldet sein."
-          : "Alle ausgewählten Personen müssen am Gruppierungstag für dieses Camp aktiv angemeldet und eingecheckt sein."
+          ? "Alle ausgewählten Personen und Trainer müssen gültig zugeordnet sein."
+          : "Alle ausgewählten Personen müssen eingecheckt sein und alle Trainer gültig sein."
       });
       return;
     }
+    const candidates = [...activeCandidates, ...(coaches as GroupCandidateRow[])];
     const assignments = snakeDraft(
       candidates.map((candidate) => ({
         ...candidate,
-        temporarySkill: requestedSkills.get(candidate.registrationId) ?? null
+        temporarySkill: requestedSkills.get(candidate.registrationId ?? candidate.participantId) ?? null
       })),
       parsed.data.teamCount,
       parsed.data.mode,
@@ -5824,7 +5853,7 @@ function listActiveGroupCandidates(db: Database.Database, campId: string, eventD
 }
 
 interface GroupCandidateRow {
-  registrationId: string;
+  registrationId: string | null;
   participantId: string;
   firstName: string;
   lastName: string;
@@ -5874,7 +5903,7 @@ function groupTeamDto(
   index: number,
   name: string,
   members: {
-    registrationId: string;
+    registrationId: string | null;
     participantId: string;
     firstName: string;
     lastName: string;
@@ -5907,10 +5936,17 @@ function loadGroupTeams(db: Database.Database, sessionId: string) {
   return teams.map((team) => {
     const stored = db.prepare(`SELECT r.id AS registrationId, p.id AS participantId,
       p.first_name AS firstName, p.last_name AS lastName, p.birth_date AS birthDate,
-      r.skill, gm.temporary_skill AS temporarySkill
+      r.skill, gm.temporary_skill AS temporarySkill, gm.member_order AS memberOrder
       FROM group_members gm JOIN registrations r ON r.id = gm.registration_id
       JOIN participants p ON p.id = r.participant_id
-      WHERE gm.team_id = ? ORDER BY gm.member_order`).all(team.id) as GroupCandidateRow[];
+      WHERE gm.team_id = ?
+      UNION ALL
+      SELECT NULL AS registrationId, p.id AS participantId,
+      p.first_name AS firstName, p.last_name AS lastName, p.birth_date AS birthDate,
+      5 AS skill, gm.temporary_skill AS temporarySkill, gm.member_order AS memberOrder
+      FROM group_members gm JOIN participants p ON p.id = gm.participant_id
+      WHERE gm.team_id = ?
+      ORDER BY memberOrder`).all(team.id, team.id) as (GroupCandidateRow & { memberOrder: number })[];
     const members = stored.map((member) => ({
       ...member,
       age: ageOn(member.birthDate, session.eventDate),
@@ -7049,7 +7085,10 @@ function saveGroupSession(
     response.status(400).json({ error: "Teamnamen müssen eindeutig sein." });
     return;
   }
-  const registrationIds = parsed.data.teams.flatMap((team) => team.members.map((member) => member.registrationId));
+  const registrationIds = parsed.data.teams.flatMap((team) => team.members
+    .map((member) => member.registrationId).filter((id): id is string => Boolean(id)));
+  const participantIds = parsed.data.teams.flatMap((team) => team.members
+    .map((member) => member.participantId).filter((id): id is string => Boolean(id)));
   if (registrationIds.length > 0) {
     const active = getActiveGroupCandidates(
       db, campId, [...new Set(registrationIds)], parsed.data.eventDate, parsed.data.includeAbsent
@@ -7060,6 +7099,15 @@ function saveGroupSession(
           ? "Jede Person muss für dieses Camp aktiv angemeldet sein."
           : "Jede Person muss am Gruppierungstag aktiv angemeldet und eingecheckt sein."
       });
+      return;
+    }
+  }
+  if (participantIds.length > 0) {
+    const placeholders = [...new Set(participantIds)].map(() => "?").join(", ");
+    const coaches = db.prepare(`SELECT COUNT(*) AS count FROM participants
+      WHERE is_coach = 1 AND id IN (${placeholders})`).get(...[...new Set(participantIds)]) as { count: number };
+    if (coaches.count !== new Set(participantIds).size) {
+      response.status(400).json({ error: "Alle ausgewählten Trainer müssen gültige Trainerprofile sein." });
       return;
     }
   }
@@ -7089,13 +7137,15 @@ function saveGroupSession(
     }
     const insertTeam = db.prepare("INSERT INTO group_teams (id, session_id, name, team_order) VALUES (?, ?, ?, ?)");
     const insertMember = db.prepare(`INSERT INTO group_members
-      (id, session_id, team_id, registration_id, temporary_skill, member_order)
-      VALUES (?, ?, ?, ?, ?, ?)`);
+      (id, session_id, team_id, registration_id, participant_id, temporary_skill, member_order)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`);
     parsed.data.teams.forEach((team, teamIndex) => {
       const teamId = randomUUID();
       insertTeam.run(teamId, id, team.name, teamIndex);
       team.members.forEach((member, memberIndex) => {
-        insertMember.run(randomUUID(), id, teamId, member.registrationId, member.temporarySkill, memberIndex);
+        insertMember.run(randomUUID(), id, teamId,
+          member.registrationId ?? null, member.participantId ?? null,
+          member.temporarySkill, memberIndex);
       });
     });
   });

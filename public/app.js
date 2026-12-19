@@ -2176,7 +2176,10 @@ async function renderParticipants(search = "") {
   const savedPreset = ["kompakt", "standard", "ausfuehrlich"].includes(localStorage.getItem("teamcamp-participant-preset"))
     ? localStorage.getItem("teamcamp-participant-preset") : "standard";
   const columns = PARTICIPANT_PRESETS[savedPreset];
-  const sorted = sortedParticipants(result.participants, columns);
+  const participantProfiles = result.participants.filter((person) => !person.isCoach);
+  const coachProfiles = result.participants.filter((person) => person.isCoach);
+  const sorted = sortedParticipants(participantProfiles, columns);
+  const sortedCoaches = sortedParticipants(coachProfiles, columns);
   const sortableHeader = (column, label) => `<th><button type="button" class="participant-sort" data-column="${column}">${label}${participantSortIndicator(column)}</button></th>`;
   appRoot.innerHTML = `
     <section class="page-heading"><div><h1>Teilnehmer-Pool</h1><p class="muted">Personenprofile und Trainer verwalten.</p></div>
@@ -2189,14 +2192,26 @@ async function renderParticipants(search = "") {
         <option value="standard" ${savedPreset === "standard" ? "selected" : ""}>Standard</option>
         <option value="ausfuehrlich" ${savedPreset === "ausfuehrlich" ? "selected" : ""}>Ausführlich</option>
       </select></form>
-    ${result.participants.length ? `<div class="table-wrap participants-preset-${savedPreset}"><table><thead><tr>
+    <section class="participant-table-section"><h2>Teilnehmende</h2>
+    ${participantProfiles.length ? `<div class="table-wrap participants-preset-${savedPreset}"><table><thead><tr>
         ${sortableHeader("name", "Name")}${columns.map((column) => sortableHeader(column, PARTICIPANT_COLUMN_LABELS[column])).join("")}<th>Aktionen</th>
       </tr></thead><tbody>
       ${sorted.map((person) => `<tr>
         <td><button class="text-link participant-detail" data-id="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</button></td>
         ${columns.map((column) => participantCell(person, column)).join("")}
         <td><div class="actions"><button class="button edit-participant" data-id="${person.id}">Bearbeiten</button><button class="button danger delete-participant" data-id="${person.id}">Löschen</button></div></td>
-      </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine Personen gefunden.</div>`}`;
+      </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine Teilnehmenden gefunden.</div>`}</section>
+    <section class="participant-table-section coach-table-section"><h2>Trainer</h2>
+    ${coachProfiles.length ? `<div class="table-wrap"><table><thead><tr>
+      ${sortableHeader("name", "Name")}<th>Telefon</th><th>E-Mail</th><th>Trainerbeschreibung / Hinweis</th><th>Aktionen</th>
+      </tr></thead><tbody>
+      ${sortedCoaches.map((coach) => `<tr>
+        <td><button class="text-link participant-detail" data-id="${coach.id}">${escapeHtml(coach.lastName)}, ${escapeHtml(coach.firstName)}</button></td>
+        <td>${escapeHtml(coach.phone || "–")}</td>
+        <td>${escapeHtml(coach.email || "–")}</td>
+        <td>${escapeHtml(coach.notes || "–")}</td>
+        <td><div class="actions"><button class="button edit-participant" data-id="${coach.id}">Bearbeiten</button><button class="button danger delete-participant" data-id="${coach.id}">Löschen</button></div></td>
+      </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine Trainerprofile gefunden.</div>`}</section>`;
   document.querySelector("#new-participant").addEventListener("click", () => renderParticipantForm());
   document.querySelector("#participant-preset").addEventListener("change", (event) => {
     localStorage.setItem("teamcamp-participant-preset", event.currentTarget.value);
@@ -3551,7 +3566,7 @@ function renderScheduleActivityForm(camp, from, activityDate, activity = null, c
   });
 }
 
-async function renderCampGroups(campId, sessionId = null, eventDate = null, includeAbsent = null, preservedRegistrationIds = null) {
+async function renderCampGroups(campId, sessionId = null, eventDate = null, includeAbsent = null, preservedRegistrationIds = null, includeCoaches = false, preservedCoachIds = null) {
   const camp = camps.find((item) => item.id === campId) ?? (await api(`/api/camps/${campId}`)).camp;
   activeCampId = campId;
   sessionStorage.setItem("activeCampId", campId);
@@ -3564,9 +3579,11 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null, incl
   }
   const selectedDate = eventDate ?? loadedSession?.eventDate ?? campDayOrStart(camp);
   const includeAbsentCandidates = includeAbsent ?? Boolean(loadedSession?.includeAbsent);
-  const result = await api(`/api/camps/${campId}/groups?date=${encodeURIComponent(selectedDate)}&includeAbsent=${includeAbsentCandidates}`);
+  const result = await api(`/api/camps/${campId}/groups?date=${encodeURIComponent(selectedDate)}&includeAbsent=${includeAbsentCandidates}&includeCoaches=${includeCoaches}`);
   const selectedIds = new Set(preservedRegistrationIds
     ?? (initialTeams ?? []).flatMap((team) => team.members.map((member) => member.registrationId)));
+  const selectedCoachIds = new Set(preservedCoachIds
+    ?? (initialTeams ?? []).flatMap((team) => team.members.map((member) => member.participantId)).filter(Boolean));
   const candidates = result.participants;
   const previewTeams = initialTeams ? structuredClone(initialTeams) : null;
   appRoot.innerHTML = `
@@ -3595,6 +3612,8 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null, incl
           <label class="check-field group-include-absent"><input id="group-include-absent" type="checkbox" ${includeAbsentCandidates ? "checked" : ""}>
             Auch nicht eingecheckte Kinder in die Gruppenauswahl aufnehmen</label>
           <p class="muted group-include-absent-help">Sie werden nicht automatisch ausgewählt. Inaktive Camp-Anmeldungen bleiben ausgeschlossen.</p>
+          <label class="check-field group-include-coaches"><input id="group-include-coaches" type="checkbox" ${includeCoaches ? "checked" : ""}>
+            Trainer gezielt zur Gruppenauswahl hinzufügen</label>
           ${candidates.length ? `<div class="table-wrap group-candidates"><table><thead><tr><th>Teilnehmen</th><th>Name</th><th>Anwesenheit</th><th>Alter am Event</th><th>Dauerhafter Skill</th><th>Temporärer Skill</th></tr></thead><tbody>
             ${candidates.map((person) => {
               const savedMember = (initialTeams ?? []).flatMap((team) => team.members).find((member) => member.registrationId === person.registrationId);
@@ -3607,6 +3626,14 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null, incl
             }).join("")}</tbody></table></div>` : `<div class="empty">${includeAbsentCandidates
               ? "Für dieses Camp sind keine aktiven Anmeldungen vorhanden."
               : "Für diesen Tag sind keine Kinder eingecheckt. Aktiviere die Option oben, um auch andere aktive Anmeldungen auszuwählen."}</div>`}
+          ${includeCoaches ? `<div class="group-coach-section"><h3>Trainer gezielt auswählen</h3>
+            ${result.coaches.length ? `<div class="table-wrap"><table><thead><tr><th>Auswählen</th><th>Name</th><th>Telefon</th><th>Temporärer Skill</th></tr></thead><tbody>
+              ${result.coaches.map((coach) => `<tr>
+                <td><input class="group-select-coach" type="checkbox" value="${coach.participantId}" ${selectedCoachIds.has(coach.participantId) ? "checked" : ""} aria-label="${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)} auswählen"></td>
+                <td>${escapeHtml(coach.lastName)}, ${escapeHtml(coach.firstName)}</td>
+                <td>${escapeHtml(coach.phone || "–")}</td>
+                <td><input class="coach-temporary-skill" type="number" min="1" max="10" step="1" value="5" aria-label="Temporärer Skill für ${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}"></td>
+              </tr>`).join("")}</tbody></table></div>` : `<div class="empty">Keine Trainerprofile vorhanden.</div>`}</div>` : ""}
         </section>
         <div class="form-actions">
           ${loadedSession ? `<button class="button" id="cancel-group-edit">Abbrechen</button>` : ""}
@@ -3624,39 +3651,64 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null, incl
   document.querySelector("#group-event-date").addEventListener("change", (event) => {
     if (event.currentTarget.value) renderCampGroups(
       campId, sessionId, event.currentTarget.value, includeAbsentCandidates,
-      [...document.querySelectorAll(".group-select-person:checked")].map((checkbox) => checkbox.value)
+      [...document.querySelectorAll(".group-select-person:checked")].map((checkbox) => checkbox.value),
+      includeCoaches,
+      [...document.querySelectorAll(".group-select-coach:checked")].map((checkbox) => checkbox.value)
     )
       .catch((error) => showNotice(error.message, true));
   });
   document.querySelector("#group-include-absent").addEventListener("change", (event) => {
     renderCampGroups(
       campId, sessionId, selectedDate, event.currentTarget.checked,
-      [...document.querySelectorAll(".group-select-person:checked")].map((checkbox) => checkbox.value)
+      [...document.querySelectorAll(".group-select-person:checked")].map((checkbox) => checkbox.value),
+      includeCoaches,
+      [...document.querySelectorAll(".group-select-coach:checked")].map((checkbox) => checkbox.value)
+    ).catch((error) => showNotice(error.message, true));
+  });
+  document.querySelector("#group-include-coaches").addEventListener("change", (event) => {
+    renderCampGroups(
+      campId, sessionId, selectedDate, includeAbsentCandidates,
+      [...document.querySelectorAll(".group-select-person:checked")].map((checkbox) => checkbox.value),
+      event.currentTarget.checked,
+      [...document.querySelectorAll(".group-select-coach:checked")].map((checkbox) => checkbox.value)
     ).catch((error) => showNotice(error.message, true));
   });
   const updateGroupSelectionCount = () => {
     const counter = document.querySelector("#group-selection-count");
     if (!counter) return;
-    const total = document.querySelectorAll(".group-select-person").length;
-    const selected = document.querySelectorAll(".group-select-person:checked").length;
+    const total = document.querySelectorAll(".group-select-person").length +
+      document.querySelectorAll(".group-select-coach").length;
+    const selected = document.querySelectorAll(".group-select-person:checked").length +
+      document.querySelectorAll(".group-select-coach:checked").length;
     counter.textContent = `${selected} von ${total} ausgewählt · ${total - selected} nicht ausgewählt`;
   };
   document.querySelectorAll(".group-select-person").forEach((checkbox) => checkbox.addEventListener("change", updateGroupSelectionCount));
+  document.querySelectorAll(".group-select-coach").forEach((checkbox) => checkbox.addEventListener("change", updateGroupSelectionCount));
   updateGroupSelectionCount();
   document.querySelector("#select-all-groups").addEventListener("click", () => {
     document.querySelectorAll(".group-select-person").forEach((checkbox) => { checkbox.checked = true; });
+    document.querySelectorAll(".group-select-coach").forEach((checkbox) => { checkbox.checked = true; });
     updateGroupSelectionCount();
   });
   document.querySelector("#select-none-groups").addEventListener("click", () => {
     document.querySelectorAll(".group-select-person").forEach((checkbox) => { checkbox.checked = false; });
+    document.querySelectorAll(".group-select-coach").forEach((checkbox) => { checkbox.checked = false; });
     updateGroupSelectionCount();
   });
   document.querySelector("#generate-groups").addEventListener("click", async () => {
     const registrationIds = [...document.querySelectorAll(".group-select-person:checked")].map((checkbox) => checkbox.value);
-    const temporarySkills = [...document.querySelectorAll(".group-candidates tbody tr")].map((row) => ({
+    const participantIds = [...document.querySelectorAll(".group-select-coach:checked")].map((checkbox) => checkbox.value);
+    const temporarySkills = [
+      ...[...document.querySelectorAll(".group-candidates tbody tr")].map((row) => ({
       registrationId: row.querySelector(".group-select-person").value,
       skill: Number(row.querySelector(".temporary-skill").value)
-    }));
+      })),
+      ...[...document.querySelectorAll(".group-coach-section tbody tr")].filter((row) =>
+        row.querySelector(".group-select-coach").checked).map((row) => ({
+        participantId: row.querySelector(".group-select-coach").value,
+        skill: Number(row.querySelector(".coach-temporary-skill").value)
+      }))
+    ];
     try {
       const preview = await api(`/api/camps/${campId}/groups/preview`, {
         method: "POST",
@@ -3667,6 +3719,7 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null, incl
           teamCount: Number(document.querySelector("#group-team-count").value),
           includeAbsent: includeAbsentCandidates,
           registrationIds,
+          participantIds,
           temporarySkills
         })
       });
@@ -4083,11 +4136,11 @@ function renderGroupPreview(teams, options) {
   const redraw = () => renderGroupPreview(teams, options);
   container.querySelectorAll(".group-member").forEach((memberElement) => {
     memberElement.addEventListener("dragstart", (event) => {
-      event.dataTransfer.setData("text/plain", memberElement.dataset.registrationId);
+      event.dataTransfer.setData("text/plain", memberElement.dataset.memberKey);
       event.dataTransfer.effectAllowed = "move";
     });
     memberElement.querySelector(".member-team-select").addEventListener("change", (event) => {
-      moveGroupMember(teams, memberElement.dataset.registrationId, Number(event.currentTarget.value));
+      moveGroupMember(teams, memberElement.dataset.memberKey, Number(event.currentTarget.value));
       redraw();
     });
   });
@@ -4121,7 +4174,8 @@ function renderGroupPreview(teams, options) {
       teams: teams.map((team, index) => ({
         name: container.querySelectorAll(".group-team-name")[index].value.trim(),
         members: team.members.map((member) => ({
-          registrationId: member.registrationId,
+          registrationId: member.registrationId ?? null,
+          participantId: member.registrationId ? null : (member.participantId ?? null),
           temporarySkill: member.temporarySkill === null ? null : Number(member.temporarySkill)
         }))
       }))
@@ -4140,19 +4194,21 @@ function renderGroupPreview(teams, options) {
 }
 
 function groupMemberMarkup(member, teamIndex, teamCount) {
-  return `<div class="group-member" draggable="true" data-registration-id="${member.registrationId}">
+  const memberKey = member.registrationId ? `r:${member.registrationId}` : `p:${member.participantId}`;
+  return `<div class="group-member" draggable="true" data-member-key="${memberKey}">
     <span class="drag-grip" aria-hidden="true">⠿</span>
-    <span class="group-member-name">${escapeHtml(member.lastName)}, ${escapeHtml(member.firstName)} <small>Alter ${groupAge(member.birthDate, document.querySelector("#group-event-date").value)} · Skill ${member.skill}</small></span>
+    <span class="group-member-name">${escapeHtml(member.lastName)}, ${escapeHtml(member.firstName)}${member.registrationId ? "" : " <span class=\"pill\">Trainer</span>"} <small>Alter ${groupAge(member.birthDate, document.querySelector("#group-event-date").value)} · Skill ${member.skill}</small></span>
     <select class="member-team-select" aria-label="Team für ${escapeHtml(member.firstName)} ${escapeHtml(member.lastName)}">
       ${Array.from({ length: teamCount }, (_, index) => `<option value="${index}" ${index === teamIndex ? "selected" : ""}>Team ${index + 1}</option>`).join("")}
     </select>
   </div>`;
 }
 
-function moveGroupMember(teams, registrationId, toTeamIndex) {
+function moveGroupMember(teams, memberKey, toTeamIndex) {
   let member;
   for (const team of teams) {
-    const index = team.members.findIndex((item) => item.registrationId === registrationId);
+    const index = team.members.findIndex((item) =>
+      (item.registrationId ? `r:${item.registrationId}` : `p:${item.participantId}`) === memberKey);
     if (index !== -1) {
       [member] = team.members.splice(index, 1);
       break;

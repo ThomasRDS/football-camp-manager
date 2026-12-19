@@ -2925,6 +2925,81 @@ test("group previews snake-draft selected participants and sessions persist edit
   await agent.get(`/api/camps/${campId}/groups`).expect(200).then((response) => assert.equal(response.body.sessions.length, 0));
 });
 
+test("groups exclude coaches by default and allow explicitly selected coaches", async () => {
+  await signIn();
+  const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
+    title: "Trainergruppen",
+    location: "Testplatz",
+    startsOn: "2026-08-01",
+    endsOn: "2026-08-03",
+    memberFee: 0,
+    nonMemberFee: 0,
+    dailyStart: "08:00",
+    dailyEnd: "17:00",
+    isPublic: false
+  }).expect(201);
+  const campId = camp.body.camp.id as string;
+  const coach = await agent.post("/api/participants").set("X-CSRF-Token", token).send({
+    firstName: "Alex",
+    lastName: "Trainer",
+    birthDate: "1985-03-10",
+    phone: "012345678",
+    isMember: false,
+    isCoach: true,
+    notes: "Spezialtrainer Technik"
+  }).expect(201);
+  const participant = await agent.post("/api/participants").set("X-CSRF-Token", token).send({
+    firstName: "Mia",
+    lastName: "Spielerin",
+    birthDate: "2014-04-12",
+    isMember: false,
+    isCoach: false
+  }).expect(201);
+  const registration = await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
+    .send({ participantId: participant.body.participant.id }).expect(201);
+
+  const defaultList = await agent.get(`/api/camps/${campId}/groups?date=2026-08-01&includeAbsent=true&includeCoaches=false`).expect(200);
+  assert.deepEqual(defaultList.body.coaches, []);
+  assert.equal(defaultList.body.participants.length, 1);
+
+  const coachList = await agent.get(`/api/camps/${campId}/groups?date=2026-08-01&includeAbsent=true&includeCoaches=true`).expect(200);
+  assert.equal(coachList.body.coaches.length, 1);
+  assert.equal(coachList.body.coaches[0].participantId, coach.body.participant.id);
+  assert.equal(coachList.body.coaches[0].phone, "012345678");
+
+  const preview = await agent.post(`/api/camps/${campId}/groups/preview`).set("X-CSRF-Token", token).send({
+    name: "Gemischtes Team",
+    mode: "skill",
+    eventDate: "2026-08-01",
+    teamCount: 2,
+    includeAbsent: true,
+    registrationIds: [registration.body.registration.id],
+    participantIds: [coach.body.participant.id],
+    temporarySkills: [
+      { registrationId: registration.body.registration.id, skill: 7 },
+      { participantId: coach.body.participant.id, skill: 5 }
+    ]
+  }).expect(200);
+  assert.equal(preview.body.teams.flatMap((team: { members: unknown[] }) => team.members).length, 2);
+
+  const saved = await agent.post(`/api/camps/${campId}/groups`).set("X-CSRF-Token", token).send({
+    name: "Gemischtes Team",
+    mode: "skill",
+    eventDate: "2026-08-01",
+    teamCount: 2,
+    includeAbsent: true,
+    teams: preview.body.teams.map((team: { name: string; members: { registrationId: string | null; participantId: string }[] }) => ({
+      name: team.name,
+      members: team.members.map((member) => ({
+        registrationId: member.registrationId,
+        participantId: member.registrationId ? null : member.participantId,
+        temporarySkill: null
+      }))
+    }))
+  }).expect(201);
+  assert.equal(saved.body.teams.flatMap((team: { members: unknown[] }) => team.members).length, 2);
+});
+
 test("group area can be loaded with zero or one active participant", async () => {
   await signIn();
   const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({

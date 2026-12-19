@@ -3,7 +3,7 @@ import { randomInt } from "node:crypto";
 export type GroupMode = "skill" | "temporarySkill" | "age" | "ageDescending" | "skillDescending" | "temporarySkillDescending" | "random";
 
 export interface GroupCandidate {
-  registrationId: string;
+  registrationId: string | null;
   participantId: string;
   firstName: string;
   lastName: string;
