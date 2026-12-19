@@ -438,6 +438,88 @@ test("public camp registration is reviewed, links matching profiles, and preserv
   assert.equal((await request(app).get("/api/public/registration-camps").expect(200)).body.camps.length, 0);
 });
 
+test("public camp details render promotion and flyer and omit shirt size when no shirt is offered", async () => {
+  await signIn();
+  const created = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
+    title: "Fußballferien 2027",
+    location: "Sportplatz",
+    startsOn: "2027-07-12",
+    endsOn: "2027-07-16",
+    promoMarkdown: "# Fußballferien\n\n**Training und Spaß**",
+    memberFee: 70,
+    nonMemberFee: 90,
+    dailyStart: "08:00",
+    dailyEnd: "17:00",
+    isPublic: true,
+    registrationOpen: true,
+    shirtAvailable: false,
+    cashPayment: true
+  }).expect(201);
+  const campId = created.body.camp.id as string;
+  assert.equal(created.body.camp.shirtAvailable, false);
+
+  const pdf = Buffer.from("%PDF-1.7\nCamp flyer");
+  await agent.post(`/api/camps/${campId}/flyer`).set("X-CSRF-Token", token)
+    .attach("flyer", pdf, { filename: "camp-flyer.pdf", contentType: "application/pdf" }).expect(200);
+  const publicCamps = await request(app).get("/api/public/camps").expect(200);
+  const publicCamp = publicCamps.body.camps.find((camp: { id: string }) => camp.id === campId);
+  assert.match(publicCamp.promoHtml, /<h1>Fußballferien<\/h1>/);
+  assert.match(publicCamp.promoHtml, /<strong>Training und Spaß<\/strong>/);
+  assert.equal(publicCamp.flyerMimeType, "application/pdf");
+  assert.equal((await request(app).get(publicCamp.flyerUrl).expect(200)).headers["content-type"], "application/pdf");
+  assert.equal((await agent.get(`/api/camps/${campId}/flyer`).expect(200)).headers["content-type"], "application/pdf");
+
+  const registrationCamps = await request(app).get("/api/public/registration-camps").expect(200);
+  assert.equal(registrationCamps.body.camps[0].shirtAvailable, false);
+  const received = await request(app).post("/api/public/registration-requests").send({
+    campId,
+    childFirstName: "Mia",
+    childLastName: "Beispiel",
+    childBirthDate: "2016-04-03",
+    guardianName: "Erika Beispiel",
+    guardianEmail: "erika@example.test",
+    guardianPhone: "0123 456789",
+    address: "Musterweg 1",
+    position: "Torwart",
+    isMember: false,
+    emailConsent: true
+  }).expect(201);
+  assert.equal(received.body.received, true);
+  assert.equal((db.prepare("SELECT shirt_size AS shirtSize FROM registration_requests WHERE camp_id = ?")
+    .get(campId) as { shirtSize: string }).shirtSize, "");
+});
+
+test("public registration requires a shirt size when the camp offers a shirt", async () => {
+  await signIn();
+  const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
+    title: "Fußballferien 2027",
+    location: "Sportplatz",
+    startsOn: "2027-07-12",
+    endsOn: "2027-07-16",
+    memberFee: 70,
+    nonMemberFee: 90,
+    dailyStart: "08:00",
+    dailyEnd: "17:00",
+    isPublic: true,
+    registrationOpen: true,
+    cashPayment: true
+  }).expect(201);
+  const response = await request(app).post("/api/public/registration-requests").send({
+    campId: camp.body.camp.id,
+    childFirstName: "Mia",
+    childLastName: "Beispiel",
+    childBirthDate: "2016-04-03",
+    guardianName: "Erika Beispiel",
+    guardianEmail: "erika@example.test",
+    guardianPhone: "0123 456789",
+    address: "Musterweg 1",
+    position: "Torwart",
+    isMember: false,
+    emailConsent: true
+  }).expect(400);
+  assert.match(response.body.error, /Trikotgröße/);
+});
+
 test("registration email failures are retained and can be retried", async () => {
   await signIn();
   const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({

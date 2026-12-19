@@ -27,12 +27,17 @@ export function initializeDatabase(db: Database.Database): void {
       starts_on TEXT NOT NULL,
       ends_on TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
+      promo_markdown TEXT NOT NULL DEFAULT '',
       member_fee_cents INTEGER NOT NULL CHECK (member_fee_cents >= 0),
       non_member_fee_cents INTEGER NOT NULL CHECK (non_member_fee_cents >= 0),
       daily_start TEXT NOT NULL DEFAULT '08:00',
       daily_end TEXT NOT NULL DEFAULT '17:00',
       max_participants INTEGER CHECK (max_participants IS NULL OR max_participants > 0),
       logo_file_id TEXT,
+      shirt_available INTEGER NOT NULL DEFAULT 1 CHECK (shirt_available IN (0, 1)),
+      flyer_file_id TEXT,
+      flyer_mime_type TEXT NOT NULL DEFAULT '',
+      flyer_original_name TEXT NOT NULL DEFAULT '',
       is_public INTEGER NOT NULL DEFAULT 0 CHECK (is_public IN (0, 1)),
       registration_open INTEGER NOT NULL DEFAULT 0 CHECK (registration_open IN (0, 1)),
       bank_transfer_enabled INTEGER NOT NULL DEFAULT 0 CHECK (bank_transfer_enabled IN (0, 1)),
@@ -386,6 +391,7 @@ export function initializeDatabase(db: Database.Database): void {
   migrateGroupSessionModes(db);
   migrateBadgeEventResults(db);
   migrateRegistrationPortal(db);
+  migrateCampMarketingSettings(db);
   migrateTournamentSystemConstraint(db);
   migrateTournamentSettings(db);
   migrateTournamentOwnership(db);
@@ -642,6 +648,21 @@ function migrateCampGallerySettings(db: Database.Database): void {
   ] as const) {
     if (!columns.some((existing) => existing.name === column)) {
       db.exec(`ALTER TABLE camp_gallery_settings ADD COLUMN ${column} ${definition}`);
+    }
+  }
+}
+
+function migrateCampMarketingSettings(db: Database.Database): void {
+  const columns = db.pragma("table_info(camps)") as { name: string }[];
+  for (const [column, definition] of [
+    ["promo_markdown", "TEXT NOT NULL DEFAULT ''"],
+    ["shirt_available", "INTEGER NOT NULL DEFAULT 1 CHECK (shirt_available IN (0, 1))"],
+    ["flyer_file_id", "TEXT"],
+    ["flyer_mime_type", "TEXT NOT NULL DEFAULT ''"],
+    ["flyer_original_name", "TEXT NOT NULL DEFAULT ''"]
+  ] as const) {
+    if (!columns.some((existing) => existing.name === column)) {
+      db.exec(`ALTER TABLE camps ADD COLUMN ${column} ${definition}`);
     }
   }
 }

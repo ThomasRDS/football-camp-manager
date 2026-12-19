@@ -178,11 +178,13 @@ const campInput = z.object({
   startsOn: z.string().regex(datePattern),
   endsOn: z.string().regex(datePattern),
   description: z.string().max(5000).default(""),
+  promoMarkdown: z.string().max(10000).default(""),
   memberFee: z.number().finite().min(0).max(99999.99),
   nonMemberFee: z.number().finite().min(0).max(99999.99),
   dailyStart: z.string().regex(timePattern),
   dailyEnd: z.string().regex(timePattern),
   maxParticipants: z.number().int().min(1).max(10000).nullable().default(null),
+  shirtAvailable: z.boolean().default(true),
   isPublic: z.boolean().default(false),
   registrationOpen: z.boolean().default(false),
   bankTransferEnabled: z.boolean().default(false),
@@ -246,7 +248,7 @@ const publicRegistrationRequestInput = z.object({
   guardianPhone: z.string().trim().min(1).max(40),
   address: z.string().trim().min(1).max(250),
   emergencyPhone: z.string().trim().max(40).default(""),
-  shirtSize: z.enum(["140", "152", "164", "S", "M", "L"]),
+  shirtSize: z.enum(["140", "152", "164", "S", "M", "L"]).optional(),
   position: z.enum(registrationPositions),
   preferredFoot: z.enum(["", "links", "rechts", "beidseitig"]).default(""),
   favoriteClub: z.string().trim().max(120).default(""),
@@ -470,6 +472,17 @@ export function createApplication(options: AppOptions): express.Express {
       callback(null, true);
     }
   }).single("logo");
+  const campFlyerUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 12 * 1024 * 1024, files: 1 },
+    fileFilter: (_request, file, callback) => {
+      if (!["application/pdf", "image/jpeg", "image/png", "image/gif"].includes(file.mimetype)) {
+        callback(new Error("Erlaubt sind für Camp-Flyer PDF-, JPEG-, PNG- oder GIF-Dateien."));
+        return;
+      }
+      callback(null, true);
+    }
+  }).single("flyer");
   const participantDocumentUpload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 10 * 1024 * 1024, files: 1 },
@@ -1074,15 +1087,33 @@ export function createApplication(options: AppOptions): express.Express {
   }));
 
   app.get("/api/public/camps", (_request, response) => {
-    const camps = db.prepare(`
-      SELECT id, title, location, starts_on, ends_on,
+    const camps = (db.prepare(`
+      SELECT id, title, location, starts_on, ends_on, promo_markdown AS promoMarkdown,
+        flyer_file_id AS flyerFileId, flyer_mime_type AS flyerMimeType,
+        flyer_original_name AS flyerOriginalName,
         CASE WHEN logo_file_id IS NOT NULL THEN '/api/public/camps/' || id || '/logo' ELSE NULL END AS logo_url,
         EXISTS(SELECT 1 FROM camp_gallery_settings settings
           WHERE settings.camp_id = camps.id AND settings.is_public = 1 AND settings.show_on_homepage = 1)
           AS gallery_visible
       FROM camps WHERE is_public = 1 ORDER BY starts_on, title
-    `).all();
-    response.json({ camps });
+    `).all() as {
+      id: string; title: string; location: string; starts_on: string; ends_on: string;
+      promoMarkdown: string; flyerFileId: string | null; flyerMimeType: string;
+      flyerOriginalName: string; logo_url: string | null; gallery_visible: number;
+    }[]).map((camp) => ({
+      id: camp.id,
+      title: camp.title,
+      location: camp.location,
+      starts_on: camp.starts_on,
+      ends_on: camp.ends_on,
+      logo_url: camp.logo_url,
+      gallery_visible: camp.gallery_visible,
+      promoHtml: renderNewsletterMarkdown(camp.promoMarkdown, () => undefined),
+      flyerUrl: camp.flyerFileId ? `/api/public/camps/${camp.id}/flyer` : null,
+      flyerMimeType: camp.flyerMimeType,
+      flyerOriginalName: camp.flyerOriginalName
+    }));
+    response.set("Cache-Control", "no-store").json({ camps });
   });
 
   app.get("/api/public/tournaments", (_request, response) => {
@@ -1137,8 +1168,12 @@ export function createApplication(options: AppOptions): express.Express {
   app.get("/api/public/registration-camps", (_request, response) => {
     const available = Boolean(registrationMailer);
     const today = germanCalendarDate();
-    const camps = available ? db.prepare(`SELECT c.id, c.title, c.location,
+    const camps: Array<{
+      id: string; title: string; location: string; startsOn: string; endsOn: string;
+      shirtAvailable: number; memberFee: number; nonMemberFee: number; spotsRemaining: number | null;
+    }> = available ? db.prepare(`SELECT c.id, c.title, c.location,
       c.starts_on AS startsOn, c.ends_on AS endsOn,
+      c.shirt_available AS shirtAvailable,
       c.member_fee_cents / 100.0 AS memberFee, c.non_member_fee_cents / 100.0 AS nonMemberFee,
       CASE WHEN c.max_participants IS NULL THEN NULL ELSE c.max_participants -
         (SELECT COUNT(*) FROM registrations r WHERE r.camp_id = c.id AND r.status = 'registered') END
@@ -1147,8 +1182,14 @@ export function createApplication(options: AppOptions): express.Express {
         AND (bank_transfer_enabled = 1 OR payment_link_url <> '' OR cash_payment = 1)
         AND (c.max_participants IS NULL OR c.max_participants >
           (SELECT COUNT(*) FROM registrations r WHERE r.camp_id = c.id AND r.status = 'registered'))
-      ORDER BY starts_on, title`).all(today) : [];
-    response.set("Cache-Control", "no-store").json({ available, camps });
+      ORDER BY starts_on, title`).all(today) as Array<{
+        id: string; title: string; location: string; startsOn: string; endsOn: string;
+        shirtAvailable: number; memberFee: number; nonMemberFee: number; spotsRemaining: number | null;
+      }> : [];
+    response.set("Cache-Control", "no-store").json({
+      available,
+      camps: camps.map((camp) => ({ ...camp, shirtAvailable: Boolean(camp.shirtAvailable) }))
+    });
   });
 
   app.post("/api/public/newsletter/subscribe", newsletterSubscriptionLimiter, asyncRoute(async (request, response) => {
@@ -1978,12 +2019,13 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     const camp = db.prepare(`SELECT id, title, location, starts_on AS startsOn, ends_on AS endsOn,
-        logo_file_id AS logoFileId, max_participants AS maxParticipants
+        logo_file_id AS logoFileId, max_participants AS maxParticipants,
+        shirt_available AS shirtAvailable
       FROM camps WHERE id = ? AND is_public = 1 AND registration_open = 1 AND ends_on >= ?
         AND (bank_transfer_enabled = 1 OR payment_link_url <> '' OR cash_payment = 1)`)
       .get(parsed.data.campId, germanCalendarDate()) as {
         id: string; title: string; location: string; startsOn: string; endsOn: string;
-        logoFileId: string | null; maxParticipants: number | null;
+        logoFileId: string | null; maxParticipants: number | null; shirtAvailable: number;
       } | undefined;
     if (!camp) {
       response.status(404).json({ error: "Dieses Camp nimmt derzeit keine Anmeldungen über das Portal an." });
@@ -1991,6 +2033,10 @@ export function createApplication(options: AppOptions): express.Express {
     }
     if (!campHasCapacity(db, camp.id, camp.maxParticipants)) {
       response.status(409).json({ error: "Dieses Camp ist inzwischen ausgebucht. Bitte wähle ein anderes Camp." });
+      return;
+    }
+    if (camp.shirtAvailable && !parsed.data.shirtSize) {
+      response.status(400).json({ error: "Bitte wähle eine Trikotgröße für dieses Camp aus." });
       return;
     }
     const duplicate = db.prepare(`SELECT id FROM registration_requests
@@ -2018,7 +2064,7 @@ export function createApplication(options: AppOptions): express.Express {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(requestId, camp.id, input.childFirstName, input.childLastName, input.childBirthDate,
           input.guardianName, input.guardianEmail, input.guardianPhone, input.address,
-          input.emergencyPhone, input.shirtSize, input.position, input.preferredFoot,
+          input.emergencyPhone, camp.shirtAvailable ? parsed.data.shirtSize! : "", input.position, input.preferredFoot,
           input.favoriteClub, Number(input.isMember), input.allergies,
           input.foodNotes, input.notes, submittedAt, "registration-email-v1", submittedAt);
       enqueueRegistrationEmail(db, requestId, "receipt", input.guardianEmail, receipt, submittedAt, logo);
@@ -2089,7 +2135,7 @@ export function createApplication(options: AppOptions): express.Express {
       c.ends_on AS camp_ends_on, c.member_fee_cents, c.non_member_fee_cents,
       c.logo_file_id AS camp_logo_file_id, c.bank_transfer_enabled, c.payment_recipient,
       c.payment_iban, c.payment_bic, c.payment_reference, c.payment_link_label,
-      c.payment_link_url, c.cash_payment
+      c.payment_link_url, c.cash_payment, c.shirt_available
       FROM registration_requests rr JOIN camps c ON c.id = rr.camp_id
       WHERE rr.id = ? AND rr.status = 'pending'`)
       .get(requestId) as {
@@ -2102,7 +2148,7 @@ export function createApplication(options: AppOptions): express.Express {
         member_fee_cents: number; non_member_fee_cents: number;
         camp_logo_file_id: string | null; bank_transfer_enabled: number; payment_recipient: string;
         payment_iban: string; payment_bic: string; payment_reference: string;
-        payment_link_label: string; payment_link_url: string; cash_payment: number;
+        payment_link_label: string; payment_link_url: string; cash_payment: number; shirt_available: number;
       } | undefined;
     if (!registrationRequest) {
       response.status(404).json({ error: "Offene Anmeldeanfrage nicht gefunden." });
@@ -2262,6 +2308,20 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     await sendLogo(camp.logo_file_id, fileStore, response);
+  }));
+
+  app.get("/api/public/camps/:campId/flyer", asyncRoute(async (request, response) => {
+    const flyer = db.prepare(`SELECT flyer_file_id AS fileId, flyer_mime_type AS mimeType,
+        flyer_original_name AS originalName
+      FROM camps WHERE id = ? AND is_public = 1`)
+      .get(routeId(request, "campId")) as {
+        fileId: string | null; mimeType: string; originalName: string;
+      } | undefined;
+    if (!flyer?.fileId) {
+      response.status(404).json({ error: "Für dieses öffentliche Camp ist kein Flyer verfügbar." });
+      return;
+    }
+    await sendCampFlyer(flyer.fileId, flyer.mimeType, flyer.originalName, fileStore, response, "public, max-age=300");
   }));
 
   app.get("/api/public/camps/:campId/gallery", (request, response) => {
@@ -4950,15 +5010,15 @@ export function createApplication(options: AppOptions): express.Express {
     const input = parsed.data;
     const id = randomUUID();
     db.prepare(`
-      INSERT INTO camps (id, title, location, starts_on, ends_on, description, member_fee_cents,
+      INSERT INTO camps (id, title, location, starts_on, ends_on, description, promo_markdown, member_fee_cents,
         non_member_fee_cents, daily_start, daily_end, max_participants, is_public, registration_open,
-        bank_transfer_enabled, payment_recipient, payment_iban, payment_bic, payment_reference,
+        shirt_available, bank_transfer_enabled, payment_recipient, payment_iban, payment_bic, payment_reference,
         payment_link_label, payment_link_url, cash_payment)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, input.title, input.location, input.startsOn, input.endsOn, input.description,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, input.title, input.location, input.startsOn, input.endsOn, input.description, input.promoMarkdown,
       Math.round(input.memberFee * 100), Math.round(input.nonMemberFee * 100),
       input.dailyStart, input.dailyEnd, input.maxParticipants, Number(input.isPublic), Number(input.registrationOpen),
-      Number(input.bankTransferEnabled), input.paymentRecipient, input.paymentIban, input.paymentBic,
+      Number(input.shirtAvailable), Number(input.bankTransferEnabled), input.paymentRecipient, input.paymentIban, input.paymentBic,
       input.paymentReference, input.paymentLinkLabel, input.paymentLinkUrl, Number(input.cashPayment));
     response.status(201).json({ camp: getCamp(db, id) });
   }));
@@ -4972,15 +5032,15 @@ export function createApplication(options: AppOptions): express.Express {
     const input = parsed.data;
     const campId = routeId(request, "id");
     const result = db.prepare(`
-      UPDATE camps SET title = ?, location = ?, starts_on = ?, ends_on = ?, description = ?,
+      UPDATE camps SET title = ?, location = ?, starts_on = ?, ends_on = ?, description = ?, promo_markdown = ?,
         member_fee_cents = ?, non_member_fee_cents = ?, daily_start = ?, daily_end = ?,
-        max_participants = ?, is_public = ?, registration_open = ?, bank_transfer_enabled = ?, payment_recipient = ?,
+        max_participants = ?, is_public = ?, registration_open = ?, shirt_available = ?, bank_transfer_enabled = ?, payment_recipient = ?,
         payment_iban = ?, payment_bic = ?, payment_reference = ?, payment_link_label = ?,
         payment_link_url = ?, cash_payment = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
-    `).run(input.title, input.location, input.startsOn, input.endsOn, input.description,
+    `).run(input.title, input.location, input.startsOn, input.endsOn, input.description, input.promoMarkdown,
       Math.round(input.memberFee * 100), Math.round(input.nonMemberFee * 100),
       input.dailyStart, input.dailyEnd, input.maxParticipants, Number(input.isPublic), Number(input.registrationOpen),
-      Number(input.bankTransferEnabled), input.paymentRecipient, input.paymentIban, input.paymentBic,
+      Number(input.shirtAvailable), Number(input.bankTransferEnabled), input.paymentRecipient, input.paymentIban, input.paymentBic,
       input.paymentReference, input.paymentLinkLabel, input.paymentLinkUrl, Number(input.cashPayment), campId);
     if (result.changes === 0) {
       response.status(404).json({ error: "Camp nicht gefunden." });
@@ -5026,10 +5086,68 @@ export function createApplication(options: AppOptions): express.Express {
     await sendLogo(camp.logo_file_id, fileStore, response);
   }));
 
+  app.post("/api/camps/:id/flyer", requireAuth, requireCsrf, (request, response, next) => {
+    campFlyerUpload(request, response, (error) => error ? next(error) : next());
+  }, asyncRoute(async (request, response) => {
+    const campId = routeId(request, "id");
+    const existing = db.prepare(`SELECT flyer_file_id AS fileId FROM camps WHERE id = ?`)
+      .get(campId) as { fileId: string | null } | undefined;
+    if (!existing) {
+      response.status(404).json({ error: "Camp nicht gefunden." });
+      return;
+    }
+    if (!request.file) {
+      response.status(400).json({ error: "Bitte einen PDF- oder Bild-Flyer auswählen." });
+      return;
+    }
+    const fileId = await fileStore.saveDocument(request.file.buffer, request.file.mimetype);
+    const originalName = sanitizeUploadName(request.file.originalname, "Camp-Flyer");
+    try {
+      db.prepare(`UPDATE camps SET flyer_file_id = ?, flyer_mime_type = ?, flyer_original_name = ?,
+        updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+        .run(fileId, request.file.mimetype, originalName, campId);
+    } catch (error) {
+      await fileStore.remove(fileId);
+      throw error;
+    }
+    if (existing.fileId) await fileStore.remove(existing.fileId);
+    response.json({ flyerUrl: `/api/camps/${campId}/flyer`, flyerName: originalName });
+  }));
+
+  app.get("/api/camps/:id/flyer", requireAuth, asyncRoute(async (request, response) => {
+    const flyer = db.prepare(`SELECT flyer_file_id AS fileId, flyer_mime_type AS mimeType,
+        flyer_original_name AS originalName
+      FROM camps WHERE id = ?`)
+      .get(routeId(request, "id")) as {
+        fileId: string | null; mimeType: string; originalName: string;
+      } | undefined;
+    if (!flyer?.fileId) {
+      response.status(404).json({ error: "Für dieses Camp ist kein Flyer hinterlegt." });
+      return;
+    }
+    await sendCampFlyer(flyer.fileId, flyer.mimeType, flyer.originalName, fileStore, response, "private, no-store");
+  }));
+
+  app.delete("/api/camps/:id/flyer", requireAuth, requireCsrf, asyncRoute(async (request, response) => {
+    const campId = routeId(request, "id");
+    const flyer = db.prepare("SELECT flyer_file_id AS fileId FROM camps WHERE id = ?")
+      .get(campId) as { fileId: string | null } | undefined;
+    if (!flyer) {
+      response.status(404).json({ error: "Camp nicht gefunden." });
+      return;
+    }
+    if (flyer.fileId) {
+      db.prepare(`UPDATE camps SET flyer_file_id = NULL, flyer_mime_type = '', flyer_original_name = '',
+        updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(campId);
+      await fileStore.remove(flyer.fileId);
+    }
+    response.status(204).end();
+  }));
+
   app.delete("/api/camps/:id", requireAuth, requireCsrf, asyncRoute(async (request, response) => {
     const campId = routeId(request, "id");
-    const camp = db.prepare("SELECT logo_file_id FROM camps WHERE id = ?")
-      .get(campId) as { logo_file_id: string | null } | undefined;
+    const camp = db.prepare("SELECT logo_file_id, flyer_file_id AS flyerFileId FROM camps WHERE id = ?")
+      .get(campId) as { logo_file_id: string | null; flyerFileId: string | null } | undefined;
     if (!camp) {
       response.status(404).json({ error: "Camp nicht gefunden." });
       return;
@@ -5046,6 +5164,7 @@ export function createApplication(options: AppOptions): express.Express {
       throw error;
     }
     if (camp.logo_file_id) await fileStore.remove(camp.logo_file_id);
+    if (camp.flyerFileId) await fileStore.remove(camp.flyerFileId);
     for (const image of galleryFiles) await fileStore.remove(image.fileId);
     response.status(204).end();
   }));
@@ -5251,6 +5370,7 @@ interface RegistrationRequestEmailData {
   address: string;
   emergency_phone: string;
   shirt_size: string;
+  shirt_available: number;
   position: string;
   preferred_foot: string;
   favorite_club: string;
@@ -5308,7 +5428,9 @@ function registrationApprovalEmail(
     ["Telefon", valueOrDash(registrationRequest.guardian_phone)],
     ["Adresse", valueOrDash(registrationRequest.address)],
     ["Notfalltelefon", valueOrDash(registrationRequest.emergency_phone)],
-    ["Trikotgröße", valueOrDash(registrationRequest.shirt_size)],
+    ...(registrationRequest.shirt_available
+      ? [["Trikotgröße", valueOrDash(registrationRequest.shirt_size)] as [string, string]]
+      : []),
     ["Lieblingsposition", valueOrDash(registrationRequest.position)],
     ["Lieblingsfuß", valueOrDash(registrationRequest.preferred_foot)],
     ["Lieblingsverein", valueOrDash(registrationRequest.favorite_club)],
@@ -6968,12 +7090,14 @@ function toCampDto(camp: CampRecord) {
     startsOn: camp.starts_on,
     endsOn: camp.ends_on,
     description: camp.description,
+    promoMarkdown: camp.promo_markdown,
     memberFee: camp.member_fee_cents / 100,
     nonMemberFee: camp.non_member_fee_cents / 100,
     dailyStart: camp.daily_start,
     dailyEnd: camp.daily_end,
     maxParticipants: camp.max_participants,
     isPublic: camp.is_public === 1,
+    shirtAvailable: camp.shirt_available === 1,
     registrationOpen: camp.registration_open === 1,
     bankTransferEnabled: camp.bank_transfer_enabled === 1,
     paymentRecipient: camp.payment_recipient,
@@ -6984,9 +7108,37 @@ function toCampDto(camp: CampRecord) {
     paymentLinkUrl: camp.payment_link_url,
     cashPayment: camp.cash_payment === 1,
     logoUrl: camp.logo_file_id ? `/api/camps/${camp.id}/logo` : null,
+    flyerUrl: camp.flyer_file_id ? `/api/camps/${camp.id}/flyer` : null,
+    flyerMimeType: camp.flyer_mime_type,
+    flyerOriginalName: camp.flyer_original_name,
     createdAt: camp.created_at,
     updatedAt: camp.updated_at
   };
+}
+
+async function sendCampFlyer(
+  fileId: string,
+  mimeType: string,
+  originalName: string,
+  store: LocalFileStore,
+  response: Response,
+  cacheControl: string
+): Promise<void> {
+  try {
+    const buffer = await store.read(fileId);
+    response.set({
+      "Content-Type": mimeType,
+      "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(originalName)}`,
+      "Cache-Control": cacheControl,
+      "X-Content-Type-Options": "nosniff"
+    }).send(buffer);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      response.status(404).json({ error: "Die gespeicherte Camp-Flyerdatei wurde nicht gefunden." });
+      return;
+    }
+    throw error;
+  }
 }
 
 async function sendLogo(fileId: string, store: LocalFileStore, response: Response): Promise<void> {

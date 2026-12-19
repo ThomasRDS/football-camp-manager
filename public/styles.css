@@ -100,6 +100,31 @@ textarea { min-height: 90px; resize: vertical; }
 .public-camp-tournament:first-of-type { border-top: 0; }
 .public-camp-tournament p { margin: .1rem 0 0; color: var(--muted); font-size: .88rem; }
 .public-camp-tournament .button { flex: 0 0 auto; }
+.public-camp-card { overflow: hidden; padding: 0; }
+.public-camp-summary { display: flex; align-items: center; gap: .85rem; padding: 1rem; cursor: pointer; list-style: none; }
+.public-camp-summary::-webkit-details-marker { display: none; }
+.public-camp-summary > img { flex: 0 0 auto; object-fit: contain; }
+.public-camp-summary-copy { display: grid; min-width: 0; flex: 1; }
+.public-camp-summary-copy strong { color: var(--green-dark); font-size: 1.08rem; }
+.public-camp-summary-copy > span { color: var(--muted); }
+.public-camp-expand { width: .65rem; height: .65rem; flex: 0 0 auto; margin: 0 .25rem 0 .5rem; border-right: 2px solid var(--green-dark); border-bottom: 2px solid var(--green-dark); transform: rotate(45deg); transition: transform .15s ease; }
+.public-camp-card[open] .public-camp-expand { transform: translateY(.2rem) rotate(225deg); }
+.public-camp-details { padding: 0 1rem 1rem; }
+.public-camp-actions { margin-bottom: .5rem; }
+.public-camp-promotion,
+.public-camp-flyer { margin-top: 1rem; padding-top: .8rem; border-top: 1px solid var(--border); }
+.public-camp-promotion h3,
+.public-camp-flyer h3 { margin: 0 0 .5rem; color: var(--green-dark); font-size: 1rem; }
+.public-camp-promo-body { overflow-wrap: anywhere; }
+.public-camp-promo-body > :first-child { margin-top: 0; }
+.public-camp-promo-body > :last-child { margin-bottom: 0; }
+.public-camp-flyer { display: grid; justify-items: start; gap: .5rem; }
+.public-camp-flyer h3 { margin-bottom: 0; }
+.public-camp-flyer img,
+.public-camp-flyer iframe { width: 100%; max-height: 640px; border: 1px solid var(--border); border-radius: .55rem; background: #f7faf8; }
+.public-camp-flyer img { height: auto; object-fit: contain; }
+.public-camp-flyer iframe { height: clamp(320px, 55vw, 640px); }
+.public-camp-flyer a { color: var(--green-dark); font-weight: 650; }
 .public-registration { margin-top: 3.25rem; }
 .public-registration-toggle { margin-top: .25rem; }
 #public-registration-content { margin-top: 1.25rem; scroll-margin-top: 1rem; }
@@ -116,7 +141,7 @@ textarea { min-height: 90px; resize: vertical; }
 .public-registration-link { transition: transform .16s ease, box-shadow .16s ease; }
 .public-registration-link:hover { transform: translateY(-2px); }
 @media (prefers-reduced-motion: reduce) {
-  .card, .public-registration-link { transition: none; }
+  .card, .public-registration-link, .public-camp-expand { transition: none; }
   .card:hover, .card:focus-within, .public-registration-link:hover { transform: none; }
 }
 .pill { display: inline-block; padding: .15rem .5rem; border-radius: 2rem; background: #e7f3eb; color: #125e37; font-size: .82rem; }

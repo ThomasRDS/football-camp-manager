@@ -492,15 +492,19 @@ async function renderPublicHome() {
     <section id="login-area" class="panel form-card" hidden></section>
     <section class="public-list"><h2>Öffentliche Camps</h2>
       ${result.camps.length ? `<div class="grid">${result.camps.map((camp) => `
-        <article class="card">
-          ${camp.logo_url ? `<img src="${escapeHtml(camp.logo_url)}" alt="" width="100" height="70" style="object-fit:contain">` : ""}
-          <h2>${escapeHtml(camp.title)}</h2>
-          <p>${date(camp.starts_on)} – ${date(camp.ends_on)}</p>
-          <p>${escapeHtml(camp.location)}</p>
-          <div class="actions">
-            ${camp.gallery_visible ? `<a class="button" href="/?gallery=${encodeURIComponent(camp.id)}">Camp-Galerie ansehen</a>` : ""}
-            ${registrationCampIds.has(camp.id) ? `<a class="button primary public-registration-link" href="#public-registration" data-camp-id="${camp.id}">Für dieses Camp anmelden</a>` : ""}
-          </div>
+        <details class="card public-camp-card">
+          <summary class="public-camp-summary">
+            ${camp.logo_url ? `<img src="${escapeHtml(camp.logo_url)}" alt="" width="80" height="64">` : ""}
+            <span class="public-camp-summary-copy"><strong>${escapeHtml(camp.title)}</strong>
+              <span>${date(camp.starts_on)} – ${date(camp.ends_on)}</span>
+              <span>${escapeHtml(camp.location)}</span></span>
+            <span class="public-camp-expand" aria-hidden="true"></span>
+          </summary>
+          <div class="public-camp-details">
+            <div class="actions public-camp-actions">
+              ${camp.gallery_visible ? `<a class="button" href="/?gallery=${encodeURIComponent(camp.id)}">Camp-Galerie ansehen</a>` : ""}
+              ${registrationCampIds.has(camp.id) ? `<a class="button primary public-registration-link" href="#public-registration" data-camp-id="${camp.id}">Für dieses Camp anmelden</a>` : ""}
+            </div>
           ${(tournamentsByCamp.get(camp.id) ?? []).length ? `<section class="public-camp-tournaments">
             <h3>Öffentliche Turniere</h3>
             ${(tournamentsByCamp.get(camp.id) ?? []).map((tournament) => `
@@ -510,7 +514,17 @@ async function renderPublicHome() {
                 <a class="button primary" href="/turnier/${encodeURIComponent(tournament.token)}">Spielplan</a>
               </article>`).join("")}
           </section>` : ""}
-        </article>`).join("")}</div>` : `<div class="empty">Aktuell sind keine Camps öffentlich freigegeben.</div>`}
+          ${camp.promoHtml ? `<section class="public-camp-promotion">
+            <h3>Über dieses Camp</h3><div class="public-camp-promo-body">${camp.promoHtml}</div>
+          </section>` : ""}
+          ${camp.flyerUrl ? `<section class="public-camp-flyer"><h3>Camp-Flyer</h3>
+            ${camp.flyerMimeType === "application/pdf"
+              ? `<iframe src="${escapeHtml(camp.flyerUrl)}" title="Flyer für ${escapeHtml(camp.title)}" loading="lazy"></iframe>`
+              : `<img src="${escapeHtml(camp.flyerUrl)}" alt="Flyer für ${escapeHtml(camp.title)}" loading="lazy">`}
+            <a href="${escapeHtml(camp.flyerUrl)}" target="_blank" rel="noopener noreferrer">Flyer in neuem Tab öffnen</a>
+          </section>` : ""}
+          </div>
+        </details>`).join("")}</div>` : `<div class="empty">Aktuell sind keine Camps öffentlich freigegeben.</div>`}
     </section>
     <section class="public-list"><h2>Öffentliche Turniere außerhalb von Camps</h2>
       ${standaloneTournaments.length ? `<div class="grid">${standaloneTournaments.map((tournament) => `
@@ -525,7 +539,7 @@ async function renderPublicHome() {
         <div id="public-registration-content" hidden><form id="public-registration-form">
           <div class="form-grid">
             <div class="field full"><label for="request-camp">Bevorstehendes Camp</label><select id="request-camp" name="campId" required>
-              <option value="">Bitte Camp auswählen</option>${registrationInfo.camps.map((camp) => `<option value="${camp.id}">${escapeHtml(camp.title)} · ${date(camp.startsOn)}–${date(camp.endsOn)} · ${escapeHtml(camp.location)} · Mitglied ${money(camp.memberFee)} / Nichtmitglied ${money(camp.nonMemberFee)}${camp.spotsRemaining === null ? "" : ` · noch ${camp.spotsRemaining} ${camp.spotsRemaining === 1 ? "Platz" : "Plätze"}`}</option>`).join("")}
+              <option value="">Bitte Camp auswählen</option>${registrationInfo.camps.map((camp) => `<option value="${camp.id}" data-shirt-available="${camp.shirtAvailable ? "true" : "false"}">${escapeHtml(camp.title)} · ${date(camp.startsOn)}–${date(camp.endsOn)} · ${escapeHtml(camp.location)} · Mitglied ${money(camp.memberFee)} / Nichtmitglied ${money(camp.nonMemberFee)}${camp.spotsRemaining === null ? "" : ` · noch ${camp.spotsRemaining} ${camp.spotsRemaining === 1 ? "Platz" : "Plätze"}`}</option>`).join("")}
             </select></div>
                 <h3 class="field full registration-section-heading">Kind</h3>
             <div class="field"><label for="request-child-first-name">Vorname des Kindes</label><input id="request-child-first-name" name="childFirstName" maxlength="80" autocomplete="given-name" required></div>
@@ -540,7 +554,7 @@ async function renderPublicHome() {
               Notfalltelefon ist identisch mit der Telefonnummer des/der Sorgeberechtigten</label>
             <div class="field" id="request-emergency-field" hidden><label for="request-emergency-phone">Abweichendes Notfalltelefon</label><input id="request-emergency-phone" name="emergencyPhone" maxlength="40" autocomplete="tel" disabled></div>
             <h3 class="field full registration-section-heading">Fußball, Gesundheit und Verpflegung</h3>
-            <div class="field"><label for="request-shirt-size">Trikotgröße</label><select id="request-shirt-size" name="shirtSize" required>
+            <div class="field" id="request-shirt-field" hidden><label for="request-shirt-size">Trikotgröße</label><select id="request-shirt-size" name="shirtSize" disabled>
               <option value="">Bitte auswählen</option>${["140", "152", "164", "S", "M", "L"].map((size) => `<option value="${size}">${size}</option>`).join("")}
             </select></div>
             <div class="field"><label for="request-position">Lieblingsposition</label><select id="request-position" name="position" required>
@@ -580,15 +594,28 @@ async function renderPublicHome() {
   });
   const registrationContent = document.querySelector("#public-registration-content");
   const registrationToggle = document.querySelector("#public-registration-toggle");
+  const registrationCampSelect = document.querySelector("#request-camp");
+  const shirtField = document.querySelector("#request-shirt-field");
+  const shirtSelect = document.querySelector("#request-shirt-size");
+  const updateRegistrationShirtField = () => {
+    if (!shirtField || !shirtSelect) return;
+    const shirtAvailable = registrationCampSelect?.selectedOptions[0]?.dataset.shirtAvailable === "true";
+    shirtField.hidden = !shirtAvailable;
+    shirtSelect.disabled = !shirtAvailable;
+    shirtSelect.required = shirtAvailable;
+    if (!shirtAvailable) shirtSelect.value = "";
+  };
+  registrationCampSelect?.addEventListener("change", updateRegistrationShirtField);
+  updateRegistrationShirtField();
   const toggleRegistrationForm = (campId = "") => {
     if (!registrationContent || !registrationToggle) return;
     registrationContent.hidden = false;
     registrationToggle.setAttribute("aria-expanded", "true");
     registrationToggle.textContent = "Anmeldeformular schließen";
-    const campSelect = document.querySelector("#request-camp");
-    if (campSelect && campId) campSelect.value = campId;
+    if (registrationCampSelect && campId) registrationCampSelect.value = campId;
+    updateRegistrationShirtField();
     registrationContent.scrollIntoView({ behavior: "smooth", block: "start" });
-    if (!campId) campSelect?.focus({ preventScroll: true });
+    if (!campId) registrationCampSelect?.focus({ preventScroll: true });
   };
   registrationToggle?.addEventListener("click", () => {
     if (registrationContent.hidden) toggleRegistrationForm();
@@ -630,7 +657,7 @@ async function renderPublicHome() {
       `Telefon: ${body.guardianPhone}`,
       `Adresse: ${body.address}`,
       `Notfalltelefon: ${body.emergencyPhone}`,
-      `Trikotgröße: ${body.shirtSize}`,
+      ...(body.shirtSize ? [`Trikotgröße: ${body.shirtSize}`] : []),
       `Lieblingsposition: ${body.position}`,
       `Lieblingsfuß: ${body.preferredFoot || "Keine Angabe"}`,
       `Lieblingsverein: ${body.favoriteClub || "Keine Angabe"}`,
@@ -4537,7 +4564,23 @@ function renderCampForm(camp = null) {
             <input id="maxParticipants" name="maxParticipants" type="number" min="1" max="10000" step="1"
               placeholder="Unbegrenzt" value="${value("maxParticipants")}"></div>
           <p class="muted field full">Gezählt werden aktive Anmeldungen. Offene Anfragen belegen keinen Platz; bei Erreichen des Kontingents sind keine weiteren Freigaben oder manuellen Anmeldungen möglich.</p>
+          <label class="check-field field full"><input type="checkbox" name="shirtAvailable" ${camp ? camp.shirtAvailable ? "checked" : "" : "checked"}>
+            Trikot wird bei diesem Camp angeboten (Größe ist bei der Anmeldung verpflichtend)</label>
           <div class="field full"><label for="description">Beschreibung</label><textarea id="description" name="description" maxlength="5000">${value("description")}</textarea></div>
+          <div class="field full"><label for="promo-markdown">Werbetext für Eltern (Markdown)</label>
+            <textarea id="promo-markdown" name="promoMarkdown" maxlength="10000" placeholder="# Das erwartet euch&#10;&#10;**Training, Spaß und Gemeinschaft**&#10;&#10;- Altersgerechtes Fußballtraining&#10;- Betreuung durch unser Trainerteam">${value("promoMarkdown")}</textarea>
+            <small class="muted">Unterstützt Überschriften, Listen, Links sowie Fett- und Kursivschrift. Der Text erscheint beim Aufklappen der öffentlichen Camp-Karte.</small>
+          </div>
+          <details class="newsletter-preview field full"><summary>Werbetext-Vorschau</summary>
+            <article id="camp-promo-preview" class="newsletter-preview-body"></article>
+          </details>
+          <div class="field full camp-flyer-settings">
+            <label for="camp-flyer">Flyer hochladen oder ersetzen (PDF, JPEG, PNG oder GIF; max. 12 MB)</label>
+            ${camp?.flyerUrl ? `<p class="muted">Aktueller Flyer: <a href="${escapeHtml(camp.flyerUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(camp.flyerOriginalName)}</a></p>` : `<p class="muted">Ein Flyer wird in den geöffneten Camp-Details eingebettet.</p>`}
+            <input id="camp-flyer" type="file" accept="application/pdf,image/jpeg,image/png,image/gif">
+            <label class="check-field"><input type="checkbox" id="remove-camp-flyer" ${camp?.flyerUrl ? "" : "disabled"}>
+              Vorhandenen Flyer beim Speichern entfernen</label>
+          </div>
           <label class="check-field field full"><input type="checkbox" name="isPublic" ${camp?.isPublic ? "checked" : ""}> Camp auf der öffentlichen Startseite anzeigen</label>
           <label class="check-field field full"><input type="checkbox" name="registrationOpen" ${camp?.registrationOpen ? "checked" : ""}> Online-Anfragen annehmen (setzt öffentliche Freigabe voraus)</label>
           <div class="field full camp-payment-settings">
@@ -4572,21 +4615,80 @@ function renderCampForm(camp = null) {
     body.nonMemberFee = Number(body.nonMemberFee);
     body.maxParticipants = body.maxParticipants === "" ? null : Number(body.maxParticipants);
     body.isPublic = form.has("isPublic");
+    body.shirtAvailable = form.has("shirtAvailable");
+    body.promoMarkdown = form.get("promoMarkdown").toString();
     body.registrationOpen = form.has("registrationOpen");
     body.bankTransferEnabled = form.has("bankTransferEnabled");
     body.cashPayment = form.has("cashPayment");
     try {
-      await api(camp ? `/api/camps/${camp.id}` : "/api/camps", {
+      const editing = Boolean(camp);
+      const saved = await api(camp ? `/api/camps/${camp.id}` : "/api/camps", {
         method: camp ? "PUT" : "POST",
         body: JSON.stringify(body)
       });
+      camp = saved.camp;
+      const flyerFile = document.querySelector("#camp-flyer").files[0];
+      const removeFlyer = document.querySelector("#remove-camp-flyer").checked;
+      if (flyerFile) {
+        const upload = new FormData();
+        upload.append("flyer", flyerFile);
+        try {
+          await api(`/api/camps/${camp.id}/flyer`, { method: "POST", body: upload });
+        } catch (error) {
+          showNotice(`Campdaten gespeichert, der Flyer konnte nicht gespeichert werden: ${error.message}`, true);
+          return;
+        }
+      } else if (removeFlyer && camp.flyerUrl) {
+        try {
+          await api(`/api/camps/${camp.id}/flyer`, { method: "DELETE" });
+        } catch (error) {
+          showNotice(`Campdaten gespeichert, der Flyer konnte nicht entfernt werden: ${error.message}`, true);
+          return;
+        }
+      }
       camps = (await api("/api/camps")).camps;
-      showNotice(camp ? "Camp gespeichert." : "Camp angelegt.");
+      showNotice(editing ? "Camp gespeichert." : "Camp angelegt.");
       if (camp && activeCampId === camp.id) await renderCampHome(camp.id);
       else await renderDashboard();
     } catch (error) { showNotice(error.message, true); }
   });
   const bankTransferEnabled = document.querySelector("#bank-transfer-enabled");
+  const promoMarkdown = document.querySelector("#promo-markdown");
+  const promoPreview = document.querySelector("#camp-promo-preview");
+  let promoPreviewTimer;
+  let promoPreviewRequest = 0;
+  const updatePromoPreview = () => {
+    const requestId = ++promoPreviewRequest;
+    window.clearTimeout(promoPreviewTimer);
+    if (!promoMarkdown.value.trim()) {
+      promoPreview.innerHTML = "";
+      return;
+    }
+    promoPreviewTimer = window.setTimeout(async () => {
+      try {
+        const result = await api("/api/admin/newsletter/preview", {
+          method: "POST",
+          body: JSON.stringify({ body: promoMarkdown.value })
+        });
+        if (requestId === promoPreviewRequest) promoPreview.innerHTML = result.html;
+      } catch (error) {
+        if (requestId === promoPreviewRequest) {
+          promoPreview.textContent = error.message;
+          showNotice(error.message, true);
+        }
+      }
+    }, 180);
+  };
+  promoMarkdown.addEventListener("input", updatePromoPreview);
+  if (promoMarkdown.value.trim()) updatePromoPreview();
+  const flyerInput = document.querySelector("#camp-flyer");
+  const removeFlyerInput = document.querySelector("#remove-camp-flyer");
+  flyerInput.addEventListener("change", () => {
+    if (flyerInput.files.length) removeFlyerInput.checked = false;
+  });
+  removeFlyerInput.addEventListener("change", () => {
+    if (removeFlyerInput.checked) flyerInput.value = "";
+  });
   bankTransferEnabled?.addEventListener("change", () => {
     const fields = document.querySelector("#bank-transfer-fields");
     fields.hidden = !bankTransferEnabled.checked;

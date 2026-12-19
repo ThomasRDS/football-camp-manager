@@ -16,12 +16,17 @@ export interface CampRecord {
   starts_on: string;
   ends_on: string;
   description: string;
+  promo_markdown: string;
   member_fee_cents: number;
   non_member_fee_cents: number;
   daily_start: string;
   daily_end: string;
   max_participants: number | null;
   logo_file_id: string | null;
+  shirt_available: number;
+  flyer_file_id: string | null;
+  flyer_mime_type: string;
+  flyer_original_name: string;
   is_public: number;
   registration_open: number;
   bank_transfer_enabled: number;
