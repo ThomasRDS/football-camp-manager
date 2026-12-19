@@ -384,7 +384,7 @@ function setNav() {
   if (brand) brand.href = currentUser ? (activeCampId ? `#camp/${encodeURIComponent(activeCampId)}/overview` : "#dashboard") : "/";
   nav.innerHTML = currentUser
     ? `${activeCampId ? '<button type="button" id="nav-dashboard">Camp verlassen</button>' : '<button type="button" id="nav-dashboard">Dashboard</button><button type="button" id="nav-participants">Teilnehmer</button><button type="button" id="nav-registration-requests">Anfragen</button><button type="button" id="nav-standalone-tournaments">Turniere</button>'}${!activeCampId && currentUser.role === "admin" ? '<button type="button" id="nav-users">Benutzer</button><button type="button" id="nav-email">E-Mail & Newsletter</button>' : ""}<button type="button" id="nav-password">Passwort ändern</button><span class="nav-user">${escapeHtml(currentUser.username)}</span><button type="button" id="logout">Abmelden</button>`
-    : `<a href="#login" class="button">Anmelden</a>`;
+    : `<a href="#login" class="button" title="Mit deinem Benutzerkonto anmelden" aria-label="Login – Mit deinem Benutzerkonto anmelden">Login</a>`;
   document.querySelector("#nav-dashboard")?.addEventListener("click", () => navigateAppRoute("dashboard"));
   document.querySelector("#nav-participants")?.addEventListener("click", () => navigateAppRoute("participants"));
   document.querySelector("#nav-registration-requests")?.addEventListener("click", () => navigateAppRoute("requests"));
@@ -2061,14 +2061,42 @@ async function renderCampHome(campId) {
         <div class="actions">
           <button class="button edit-camp">Camp bearbeiten</button>
           <button class="button logo-camp">Logo hochladen</button>
+          <button class="button" id="camp-coaches-overview">Trainerübersicht</button>
           <button class="button danger delete-camp">Camp löschen</button>
         </div>
+        <p class="muted coach-become-hint">Du möchtest Trainer/in werden? Kontaktiere die Camp-Leitung unter <a href="mailto:t.wittenborg@gmx.de">t.wittenborg@gmx.de</a>.</p>
       </details>
     </section>`;
   wireCampMenu(campId, "overview");
   document.querySelector(".edit-camp").addEventListener("click", () => renderCampForm(camp));
   document.querySelector(".logo-camp").addEventListener("click", () => uploadLogo(campId));
+  document.querySelector("#camp-coaches-overview").addEventListener("click", () => showCampCoachesOverview(campId));
   document.querySelector(".delete-camp").addEventListener("click", () => deleteCamp(campId));
+}
+
+async function showCampCoachesOverview(campId) {
+  try {
+    const { coaches } = await api(`/api/camps/${campId}/coaches`);
+    const html = coaches.length
+      ? `<div class="coach-overview-list">${coaches.map((coach) => `
+          <article class="coach-overview-card">
+            <h3>${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}</h3>
+            <p><strong>Telefon:</strong> ${escapeHtml(coach.phone || "Keine Angabe")}</p>
+            ${coach.description ? `<p>${escapeHtml(coach.description)}</p>` : `<p class="muted">Keine Trainerbeschreibung hinterlegt.</p>`}
+            ${coach.attendance.length
+              ? `<p><strong>Anwesend:</strong> ${coach.attendance.map((day) => `${date(day.date)}${day.activities.length ? ` (${day.activities.map((activity) => `${escapeHtml(activity.startsAt)}–${escapeHtml(activity.endsAt)} ${escapeHtml(activity.title)}`).join(", ")})` : " (Tagesanwesenheit)"}`).join("; ")}</p>`
+              : `<p class="muted">Keine Anwesenheit in der Wochenplanung hinterlegt.</p>`}
+          </article>`).join("")}</div>`
+      : `<p class="muted">Für dieses Camp sind noch keine Trainer zugewiesen.</p>`;
+    await showAppDialog({
+      title: "Trainerübersicht",
+      html,
+      confirmLabel: "Schließen",
+      cancelLabel: ""
+    });
+  } catch (error) {
+    showNotice(error.message, true);
+  }
 }
 
 const PARTICIPANT_PRESETS = {
@@ -2216,7 +2244,8 @@ function renderParticipantForm(person = null, returnToCamp = null) {
         <div class="field"><label for="favoriteClub">Lieblingsverein (optional)</label><input id="favoriteClub" name="favoriteClub" maxlength="120" value="${value("favoriteClub")}"></div>
         <div class="field full"><label for="allergies">Allergien</label><textarea id="allergies" name="allergies" maxlength="2000">${value("allergies")}</textarea></div>
         <div class="field full"><label for="foodNotes">Essenshinweise</label><textarea id="foodNotes" name="foodNotes" maxlength="2000">${value("foodNotes")}</textarea></div>
-        <div class="field full"><label for="notes">Anmerkungen</label><textarea id="notes" name="notes" maxlength="5000">${value("notes")}</textarea></div>
+        <div class="field full"><label for="notes">Trainerbeschreibung / Hinweis (optional)</label>
+          <textarea id="notes" name="notes" maxlength="5000" placeholder="Kurzbeschreibung, Qualifikation oder besonderer Hinweis für dieses Trainerprofil">${value("notes")}</textarea></div>
       </div><div class="form-actions"><button class="button" type="button" id="cancel">Abbrechen</button><button class="button primary" type="submit">Speichern</button></div></form>
     </section>`;
   document.querySelector("#cancel").addEventListener("click", () => renderParticipants());
@@ -2246,7 +2275,7 @@ async function renderParticipantDetail(id) {
       <div class="actions"><button class="button" id="edit-person">Bearbeiten</button><button class="button" id="back">Zurück</button></div></section>
     <section class="grid">
       <article class="card"><h2>Kontaktdaten</h2><p>${escapeHtml(participant.address || "Keine Adresse")}</p><p>${escapeHtml(participant.email || "Keine E-Mail")} · ${escapeHtml(participant.phone || "Kein Telefon")}</p><p>Notfall: ${escapeHtml(participant.emergencyPhone || "–")}</p></article>
-      <article class="card"><h2>Profil</h2><p>Geburtsdatum: ${date(participant.birthDate)}</p><p>Mitglied: ${participant.isMember ? "Ja" : "Nein"} · Trainer/in: ${participant.isCoach ? "Ja" : "Nein"}</p><p>Lieblingsfuß: ${escapeHtml(participant.preferredFoot || "Keine Angabe")}</p><p>Lieblingsverein: ${escapeHtml(participant.favoriteClub || "Keine Angabe")}</p><p>Allergien: ${escapeHtml(participant.allergies || "Keine angegeben")}</p><p>Essenshinweise: ${escapeHtml(participant.foodNotes || "Keine")}</p><p>Anmerkungen: ${escapeHtml(participant.notes || "Keine")}</p></article>
+      <article class="card"><h2>Profil</h2><p>Geburtsdatum: ${date(participant.birthDate)}</p><p>Mitglied: ${participant.isMember ? "Ja" : "Nein"} · Trainer/in: ${participant.isCoach ? "Ja" : "Nein"}</p><p>Lieblingsfuß: ${escapeHtml(participant.preferredFoot || "Keine Angabe")}</p><p>Lieblingsverein: ${escapeHtml(participant.favoriteClub || "Keine Angabe")}</p><p>Allergien: ${escapeHtml(participant.allergies || "Keine angegeben")}</p><p>Essenshinweise: ${escapeHtml(participant.foodNotes || "Keine")}</p><p>Trainerbeschreibung / Hinweis: ${escapeHtml(participant.notes || "Keine")}</p></article>
     </section>
     <section class="toolbar"><h2>Camp-Historie</h2></section>
     ${registrations.length ? `<div class="table-wrap"><table><thead><tr><th>Camp</th><th>Angemeldet</th><th>Status</th><th>Zahlung</th><th>Skill</th><th>Trikot</th><th>Lieblingsposition</th><th>Gebühr</th><th>Aktion</th></tr></thead><tbody>

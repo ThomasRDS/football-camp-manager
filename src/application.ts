@@ -4642,6 +4642,76 @@ export function createApplication(options: AppOptions): express.Express {
     response.status(204).end();
   }));
 
+  app.get("/api/camps/:id/coaches", requireAuth, (request, response) => {
+    const campId = routeId(request, "id");
+    const camp = db.prepare("SELECT id, title, starts_on AS startsOn, ends_on AS endsOn FROM camps WHERE id = ?")
+      .get(campId) as { id: string; title: string; startsOn: string; endsOn: string } | undefined;
+    if (!camp) {
+      response.status(404).json({ error: "Camp nicht gefunden." });
+      return;
+    }
+
+    const coaches = db.prepare(`
+      SELECT DISTINCT p.id, p.first_name AS firstName, p.last_name AS lastName,
+        p.phone, p.notes
+      FROM participants p
+      WHERE p.is_coach = 1 AND p.id IN (
+        SELECT coach_id FROM camp_day_coaches WHERE camp_id = ?
+        UNION
+        SELECT ac.coach_id
+        FROM schedule_activity_coaches ac
+        JOIN schedule_activities a ON a.id = ac.activity_id
+        WHERE a.camp_id = ?
+      )
+      ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE
+    `).all(campId, campId) as {
+      id: string; firstName: string; lastName: string; phone: string; notes: string;
+    }[];
+
+    const dayRows = db.prepare(`
+      SELECT coach_id AS coachId, activity_date AS date
+      FROM camp_day_coaches WHERE camp_id = ?
+      ORDER BY activity_date, coach_id
+    `).all(campId) as { coachId: string; date: string }[];
+    const activityRows = db.prepare(`
+      SELECT ac.coach_id AS coachId, a.activity_date AS date, a.starts_at AS startsAt,
+        a.ends_at AS endsAt, a.title
+      FROM schedule_activity_coaches ac
+      JOIN schedule_activities a ON a.id = ac.activity_id
+      WHERE a.camp_id = ?
+      ORDER BY a.activity_date, a.starts_at, a.title
+    `).all(campId) as {
+      coachId: string; date: string; startsAt: string; endsAt: string; title: string;
+    }[];
+
+    response.json({
+      camp: { id: camp.id, title: camp.title, startsOn: camp.startsOn, endsOn: camp.endsOn },
+      coaches: coaches.map((coach) => {
+        const dates = new Map<string, { date: string; activities: typeof activityRows }>();
+        for (const row of dayRows) {
+          if (row.coachId === coach.id) {
+            dates.set(row.date, { date: row.date, activities: [] });
+          }
+        }
+        for (const row of activityRows) {
+          if (row.coachId === coach.id) {
+            const entry = dates.get(row.date) ?? { date: row.date, activities: [] };
+            entry.activities = [...entry.activities, row];
+            dates.set(row.date, entry);
+          }
+        }
+        return {
+          id: coach.id,
+          firstName: coach.firstName,
+          lastName: coach.lastName,
+          phone: coach.phone,
+          description: coach.notes,
+          attendance: [...dates.values()].sort((left, right) => left.date.localeCompare(right.date))
+        };
+      })
+    });
+  });
+
   app.get("/api/camps/:id/schedule", requireAuth, (request, response) => {
     const campId = routeId(request, "id");
     const camp = getScheduleCamp(db, campId);

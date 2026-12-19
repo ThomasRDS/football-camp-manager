@@ -93,6 +93,11 @@ textarea { min-height: 90px; resize: vertical; }
 .app-dialog input { margin-top: .75rem; }
 .app-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .55rem; margin-top: 1rem; }
 .app-dialog-password { font-family: ui-monospace, monospace; }
+.coach-become-hint { margin: .85rem 0 0; }
+.coach-overview-list { display: grid; gap: .75rem; }
+.coach-overview-card { border: 1px solid var(--border); border-radius: .65rem; padding: .85rem; }
+.coach-overview-card h3 { margin: 0 0 .45rem; color: var(--green-dark); }
+.coach-overview-card p { margin: .35rem 0; }
 .public-list { margin-top: 2rem; }
 .public-camp-tournaments { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--border); }
 .public-camp-tournaments h3 { margin: 0 0 .45rem; color: var(--green-dark); font-size: 1rem; }
