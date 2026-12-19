@@ -52,6 +52,7 @@ export interface ParticipantRecord {
   emergency_phone: string;
   is_member: number;
   is_coach: number;
+  is_caregiver: number;
   preferred_foot: string;
   favorite_club: string;
   allergies: string;

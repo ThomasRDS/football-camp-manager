@@ -65,6 +65,7 @@ export function initializeDatabase(db: Database.Database): void {
       emergency_phone TEXT NOT NULL DEFAULT '',
       is_member INTEGER NOT NULL DEFAULT 0 CHECK (is_member IN (0, 1)),
       is_coach INTEGER NOT NULL DEFAULT 0 CHECK (is_coach IN (0, 1)),
+      is_caregiver INTEGER NOT NULL DEFAULT 0 CHECK (is_caregiver IN (0, 1)),
       preferred_foot TEXT NOT NULL DEFAULT '' CHECK (preferred_foot IN ('', 'links', 'rechts', 'beidseitig')),
       favorite_club TEXT NOT NULL DEFAULT '',
       allergies TEXT NOT NULL DEFAULT '',
@@ -390,6 +391,7 @@ export function initializeDatabase(db: Database.Database): void {
       ON camp_gallery_images(camp_id, is_public, uploaded_at DESC);
   `);
   migrateCampGallerySettings(db);
+  migrateCaregiverRole(db);
   migrateGroupSessionOptions(db);
   migrateGroupSessionModes(db);
   migrateGroupMembersCoaches(db);
@@ -668,6 +670,13 @@ function migrateCampMarketingSettings(db: Database.Database): void {
     if (!columns.some((existing) => existing.name === column)) {
       db.exec(`ALTER TABLE camps ADD COLUMN ${column} ${definition}`);
     }
+  }
+}
+
+function migrateCaregiverRole(db: Database.Database): void {
+  const columns = db.pragma("table_info(participants)") as { name: string }[];
+  if (!columns.some((column) => column.name === "is_caregiver")) {
+    db.exec("ALTER TABLE participants ADD COLUMN is_caregiver INTEGER NOT NULL DEFAULT 0 CHECK (is_caregiver IN (0, 1))");
   }
 }
 

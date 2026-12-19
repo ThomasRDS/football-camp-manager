@@ -2691,6 +2691,50 @@ test("users can change passwords and admins can issue one-time temporary passwor
     .send({ username: "password.user", password: temporary.body.temporaryPassword }).expect(401);
 });
 
+test("trainer and caregiver attendance matrix applies to camp days", async () => {
+  await signIn();
+  const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
+    title: "Personal-Camp",
+    location: "Sportplatz",
+    startsOn: "2026-09-01",
+    endsOn: "2026-09-03",
+    memberFee: 0,
+    nonMemberFee: 0,
+    dailyStart: "08:00",
+    dailyEnd: "17:00",
+    isPublic: false
+  }).expect(201);
+  const campId = camp.body.camp.id as string;
+  const staff = await agent.post("/api/participants").set("X-CSRF-Token", token).send({
+    firstName: "Lisa",
+    lastName: "Betreuung",
+    birthDate: "1990-01-01",
+    phone: "012345",
+    isMember: false,
+    isCoach: false,
+    isCaregiver: true
+  }).expect(201);
+  const staffId = staff.body.participant.id as string;
+
+  await agent.put(`/api/camps/${campId}/staff-attendance`).set("X-CSRF-Token", token).send({
+    attendance: [
+      { staffId, date: "2026-09-01", present: true },
+      { staffId, date: "2026-09-02", present: false },
+      { staffId, date: "2026-09-03", present: true }
+    ]
+  }).expect(204);
+
+  const overview = await agent.get(`/api/camps/${campId}/coaches`).expect(200);
+  assert.equal(overview.body.coaches.length, 1);
+  assert.equal(overview.body.coaches[0].isCaregiver, true);
+  assert.deepEqual(overview.body.coaches[0].attendance.map((entry: { date: string }) => entry.date),
+    ["2026-09-01", "2026-09-03"]);
+
+  const schedule = await agent.get(`/api/camps/${campId}/schedule?from=2026-09-01&to=2026-09-03`).expect(200);
+  assert.deepEqual(schedule.body.attendance.map((entry: { coachId: string; date: string }) => `${entry.date}:${entry.coachId}`),
+    [`2026-09-01:${staffId}`, `2026-09-03:${staffId}`]);
+});
+
 test("weekly schedule validates time, camp dates, and trainer roles; CSV exports safely", async () => {
   await request(app).get("/api/camps/any/schedule").expect(401);
   await signIn();

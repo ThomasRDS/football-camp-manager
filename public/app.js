@@ -2061,10 +2061,10 @@ async function renderCampHome(campId) {
         <div class="actions">
           <button class="button edit-camp">Camp bearbeiten</button>
           <button class="button logo-camp">Logo hochladen</button>
-          <button class="button" id="camp-coaches-overview">Trainerübersicht</button>
+          <button class="button" id="camp-coaches-overview">Trainer- &amp; Betreuerübersicht</button>
           <button class="button danger delete-camp">Camp löschen</button>
         </div>
-        <p class="muted coach-become-hint">Du möchtest Trainer/in werden? Kontaktiere die Camp-Leitung unter <a href="mailto:t.wittenborg@gmx.de">t.wittenborg@gmx.de</a>.</p>
+        <p class="muted coach-become-hint">Du möchtest Trainer/in oder Betreuer/in werden? Kontaktiere die Camp-Leitung unter <a href="mailto:t.wittenborg@gmx.de">t.wittenborg@gmx.de</a>.</p>
       </details>
     </section>`;
   wireCampMenu(campId, "overview");
@@ -2076,24 +2076,54 @@ async function renderCampHome(campId) {
 
 async function showCampCoachesOverview(campId) {
   try {
-    const { coaches } = await api(`/api/camps/${campId}/coaches`);
-    const html = coaches.length
-      ? `<div class="coach-overview-list">${coaches.map((coach) => `
-          <article class="coach-overview-card">
-            <h3>${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}</h3>
-            <p><strong>Telefon:</strong> ${escapeHtml(coach.phone || "Keine Angabe")}</p>
-            ${coach.description ? `<p>${escapeHtml(coach.description)}</p>` : `<p class="muted">Keine Trainerbeschreibung hinterlegt.</p>`}
-            ${coach.attendance.length
-              ? `<p><strong>Anwesend:</strong> ${coach.attendance.map((day) => `${date(day.date)}${day.activities.length ? ` (${day.activities.map((activity) => `${escapeHtml(activity.startsAt)}–${escapeHtml(activity.endsAt)} ${escapeHtml(activity.title)}`).join(", ")})` : " (Tagesanwesenheit)"}`).join("; ")}</p>`
-              : `<p class="muted">Keine Anwesenheit in der Wochenplanung hinterlegt.</p>`}
-          </article>`).join("")}</div>`
-      : `<p class="muted">Für dieses Camp sind noch keine Trainer zugewiesen.</p>`;
-    await showAppDialog({
-      title: "Trainerübersicht",
-      html,
-      confirmLabel: "Schließen",
-      cancelLabel: ""
+    const { camp, coaches } = await api(`/api/camps/${campId}/coaches`);
+    const days = [];
+    for (let cursor = camp.startsOn; cursor <= camp.endsOn;) {
+      days.push(cursor);
+      const next = new Date(`${cursor}T00:00:00Z`);
+      next.setUTCDate(next.getUTCDate() + 1);
+      cursor = next.toISOString().slice(0, 10);
+    }
+    const dialog = document.createElement("dialog");
+    dialog.className = "app-dialog staff-attendance-dialog";
+    dialog.innerHTML = `<form method="dialog">
+      <h2>Trainer- &amp; Betreuerübersicht</h2>
+      <p class="muted">Ein Klick setzt die Anwesenheit direkt für diesen Camp-Tag.</p>
+      ${coaches.length ? `<div class="staff-attendance-scroll"><table class="staff-attendance-table"><thead><tr>
+        <th>Name</th><th>Rolle</th>${days.map((day) => `<th>${escapeHtml(new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`)))}</th>`).join("")}
+      </tr></thead><tbody>${coaches.map((staff) => {
+        const attended = new Set(staff.attendance.map((entry) => entry.date));
+        return `<tr data-staff-id="${staff.id}">
+          <td><strong>${escapeHtml(staff.firstName)} ${escapeHtml(staff.lastName)}</strong><small>${escapeHtml(staff.phone || "Keine Telefonnummer")}</small><small>${escapeHtml(staff.description || "Keine Beschreibung")}</small></td>
+          <td>${staff.isCoach ? "Trainer" : ""}${staff.isCoach && staff.isCaregiver ? " &amp; " : ""}${staff.isCaregiver ? "Betreuer" : ""}</td>
+          ${days.map((day) => `<td><label class="staff-day-toggle"><input type="checkbox" data-date="${day}" ${attended.has(day) ? "checked" : ""} aria-label="${escapeHtml(staff.firstName)} ${escapeHtml(staff.lastName)} am ${escapeHtml(day)}"><span aria-hidden="true"></span></label></td>`).join("")}
+        </tr>`;
+      }).join("")}</tbody></table></div>` : `<p class="muted">Keine Trainer oder Betreuerprofile vorhanden.</p>`}
+      <div class="app-dialog-actions"><button class="button" type="button" data-staff-dialog-close>Schließen</button>${coaches.length ? `<button class="button primary" type="submit" value="save">Anwesenheit speichern</button>` : ""}</div>
+    </form>`;
+    document.body.append(dialog);
+    dialog.querySelector("[data-staff-dialog-close]").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const attendance = [...dialog.querySelectorAll("tbody tr")].flatMap((row) =>
+        [...row.querySelectorAll("input[data-date]")].map((input) => ({
+          staffId: row.dataset.staffId,
+          date: input.dataset.date,
+          present: input.checked
+        })));
+      try {
+        await api(`/api/camps/${campId}/staff-attendance`, {
+          method: "PUT",
+          body: JSON.stringify({ attendance })
+        });
+        showNotice("Anwesenheit übernommen.");
+        dialog.close();
+      } catch (error) {
+        showNotice(error.message, true);
+      }
     });
+    dialog.showModal();
   } catch (error) {
     showNotice(error.message, true);
   }
@@ -2176,13 +2206,15 @@ async function renderParticipants(search = "") {
   const savedPreset = ["kompakt", "standard", "ausfuehrlich"].includes(localStorage.getItem("teamcamp-participant-preset"))
     ? localStorage.getItem("teamcamp-participant-preset") : "standard";
   const columns = PARTICIPANT_PRESETS[savedPreset];
-  const participantProfiles = result.participants.filter((person) => !person.isCoach);
+  const participantProfiles = result.participants.filter((person) => !person.isCoach && !person.isCaregiver);
   const coachProfiles = result.participants.filter((person) => person.isCoach);
+  const caregiverProfiles = result.participants.filter((person) => person.isCaregiver);
   const sorted = sortedParticipants(participantProfiles, columns);
   const sortedCoaches = sortedParticipants(coachProfiles, columns);
+  const sortedCaregivers = sortedParticipants(caregiverProfiles, columns);
   const sortableHeader = (column, label) => `<th><button type="button" class="participant-sort" data-column="${column}">${label}${participantSortIndicator(column)}</button></th>`;
   appRoot.innerHTML = `
-    <section class="page-heading"><div><h1>Teilnehmer-Pool</h1><p class="muted">Personenprofile und Trainer verwalten.</p></div>
+    <section class="page-heading"><div><h1>Teilnehmer-Pool</h1><p class="muted">Teilnehmende, Trainer und Betreuer verwalten.</p></div>
       <button class="button primary" id="new-participant">Person anlegen</button></section>
     <form id="participant-search" class="toolbar"><input aria-label="Teilnehmer suchen" name="search" placeholder="Nach Vor- oder Nachname suchen" value="${escapeHtml(search)}" style="max-width:340px">
       <button class="button" type="submit">Suchen</button>
@@ -2211,7 +2243,18 @@ async function renderParticipants(search = "") {
         <td>${escapeHtml(coach.email || "–")}</td>
         <td>${escapeHtml(coach.notes || "–")}</td>
         <td><div class="actions"><button class="button edit-participant" data-id="${coach.id}">Bearbeiten</button><button class="button danger delete-participant" data-id="${coach.id}">Löschen</button></div></td>
-      </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine Trainerprofile gefunden.</div>`}</section>`;
+      </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine Trainerprofile gefunden.</div>`}</section>
+    <section class="participant-table-section caregiver-table-section"><h2>Betreuer</h2>
+    ${caregiverProfiles.length ? `<div class="table-wrap"><table><thead><tr>
+      ${sortableHeader("name", "Name")}<th>Telefon</th><th>E-Mail</th><th>Betreuerbeschreibung / Hinweis</th><th>Aktionen</th>
+      </tr></thead><tbody>
+      ${sortedCaregivers.map((caregiver) => `<tr>
+        <td><button class="text-link participant-detail" data-id="${caregiver.id}">${escapeHtml(caregiver.lastName)}, ${escapeHtml(caregiver.firstName)}</button></td>
+        <td>${escapeHtml(caregiver.phone || "–")}</td>
+        <td>${escapeHtml(caregiver.email || "–")}</td>
+        <td>${escapeHtml(caregiver.notes || "–")}</td>
+        <td><div class="actions"><button class="button edit-participant" data-id="${caregiver.id}">Bearbeiten</button><button class="button danger delete-participant" data-id="${caregiver.id}">Löschen</button></div></td>
+      </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine Betreuerprofile gefunden.</div>`}</section>`;
   document.querySelector("#new-participant").addEventListener("click", () => renderParticipantForm());
   document.querySelector("#participant-preset").addEventListener("change", (event) => {
     localStorage.setItem("teamcamp-participant-preset", event.currentTarget.value);
@@ -2253,6 +2296,7 @@ function renderParticipantForm(person = null, returnToCamp = null) {
         <div class="field full"><label for="address">Adresse</label><input id="address" name="address" maxlength="250" value="${value("address")}"></div>
         <label class="check-field field"><input type="checkbox" name="isMember" ${person?.isMember ? "checked" : ""}> Vereinsmitglied</label>
         <label class="check-field field"><input type="checkbox" name="isCoach" ${person?.isCoach ? "checked" : ""}> Trainer/in</label>
+        <label class="check-field field"><input type="checkbox" name="isCaregiver" ${person?.isCaregiver ? "checked" : ""}> Betreuer/in</label>
         <div class="field"><label for="preferredFoot">Lieblingsfuß (optional)</label><select id="preferredFoot" name="preferredFoot">
           <option value="">Keine Angabe</option>${["links", "rechts", "beidseitig"].map((foot) => `<option value="${foot}" ${person?.preferredFoot === foot ? "selected" : ""}>${foot[0].toUpperCase()}${foot.slice(1)}</option>`).join("")}
         </select></div>
@@ -2270,6 +2314,7 @@ function renderParticipantForm(person = null, returnToCamp = null) {
     const body = Object.fromEntries(form.entries());
     body.isMember = form.has("isMember");
     body.isCoach = form.has("isCoach");
+    body.isCaregiver = form.has("isCaregiver");
     try {
       await api(person ? `/api/participants/${person.id}` : "/api/participants", {
         method: person ? "PUT" : "POST",
@@ -2290,7 +2335,7 @@ async function renderParticipantDetail(id) {
       <div class="actions"><button class="button" id="edit-person">Bearbeiten</button><button class="button" id="back">Zurück</button></div></section>
     <section class="grid">
       <article class="card"><h2>Kontaktdaten</h2><p>${escapeHtml(participant.address || "Keine Adresse")}</p><p>${escapeHtml(participant.email || "Keine E-Mail")} · ${escapeHtml(participant.phone || "Kein Telefon")}</p><p>Notfall: ${escapeHtml(participant.emergencyPhone || "–")}</p></article>
-      <article class="card"><h2>Profil</h2><p>Geburtsdatum: ${date(participant.birthDate)}</p><p>Mitglied: ${participant.isMember ? "Ja" : "Nein"} · Trainer/in: ${participant.isCoach ? "Ja" : "Nein"}</p><p>Lieblingsfuß: ${escapeHtml(participant.preferredFoot || "Keine Angabe")}</p><p>Lieblingsverein: ${escapeHtml(participant.favoriteClub || "Keine Angabe")}</p><p>Allergien: ${escapeHtml(participant.allergies || "Keine angegeben")}</p><p>Essenshinweise: ${escapeHtml(participant.foodNotes || "Keine")}</p><p>Trainerbeschreibung / Hinweis: ${escapeHtml(participant.notes || "Keine")}</p></article>
+      <article class="card"><h2>Profil</h2><p>Geburtsdatum: ${date(participant.birthDate)}</p><p>Mitglied: ${participant.isMember ? "Ja" : "Nein"} · Trainer/in: ${participant.isCoach ? "Ja" : "Nein"} · Betreuer/in: ${participant.isCaregiver ? "Ja" : "Nein"}</p>      <p>Lieblingsfuß: ${escapeHtml(participant.preferredFoot || "Keine Angabe")}</p><p>Lieblingsverein: ${escapeHtml(participant.favoriteClub || "Keine Angabe")}</p><p>Allergien: ${escapeHtml(participant.allergies || "Keine angegeben")}</p><p>Essenshinweise: ${escapeHtml(participant.foodNotes || "Keine")}</p><p>Trainer-/Betreuerbeschreibung / Hinweis: ${escapeHtml(participant.notes || "Keine")}</p></article>
     </section>
     <section class="toolbar"><h2>Camp-Historie</h2></section>
     ${registrations.length ? `<div class="table-wrap"><table><thead><tr><th>Camp</th><th>Angemeldet</th><th>Status</th><th>Zahlung</th><th>Skill</th><th>Trikot</th><th>Lieblingsposition</th><th>Gebühr</th><th>Aktion</th></tr></thead><tbody>
@@ -3426,7 +3471,7 @@ async function renderCampSchedule(campId, from, editing = null, view = "days") {
     ${campMenuMarkup(camp, "schedule")}
     <section class="camp-content camp-module-content">
     <section class="page-heading"><div><h2>Wochenplanung</h2>
-      <p class="muted">Tageszeiten ${camp.dailyStart}–${camp.dailyEnd} · Aktivitäten und Trainer planen.</p></div></section>
+      <p class="muted">Tageszeiten ${camp.dailyStart}–${camp.dailyEnd} · Aktivitäten und Trainer/Betreuer planen.</p></div></section>
     <section class="schedule-toolbar">
       <button class="button" id="schedule-previous" ${from <= camp.startsOn ? "disabled" : ""}>← Vorherige Woche</button>
       <label for="schedule-date">Wochenbeginn</label><input id="schedule-date" type="date" min="${camp.startsOn}" max="${camp.endsOn}" value="${from}">
@@ -3452,9 +3497,9 @@ async function renderCampSchedule(campId, from, editing = null, view = "days") {
             <button class="button copy-activity" data-id="${activity.id}">Kopieren</button>
             <button class="button danger delete-activity" data-id="${activity.id}">Löschen</button></div>
         </article>`).join("")}</div>` : `<p class="empty compact-empty">Keine geplanten Aktivitäten.</p>`}
-        <details class="attendance-details"><summary>Anwesende Trainer verwalten (${assigned.size})</summary>
+        <details class="attendance-details"><summary>Anwesende Trainer &amp; Betreuer verwalten (${assigned.size})</summary>
           <form class="attendance-form" data-date="${day}">
-            ${result.coaches.length ? `<div class="coach-checklist">${result.coaches.map((coach) => `<label class="check-field"><input type="checkbox" name="coachIds" value="${coach.id}" ${assigned.has(coach.id) ? "checked" : ""}>${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}</label>`).join("")}</div>` : `<p class="muted">Im Teilnehmer-Pool sind keine Personen als Trainer/in markiert.</p>`}
+            ${result.coaches.length ? `<div class="coach-checklist">${result.coaches.map((coach) => `<label class="check-field"><input type="checkbox" name="coachIds" value="${coach.id}" ${assigned.has(coach.id) ? "checked" : ""}>${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)}</label>`).join("")}</div>` : `<p class="muted">Im Teilnehmer-Pool sind keine Personen als Trainer/in oder Betreuer/in markiert.</p>`}
             <button class="button" type="submit" ${result.coaches.length ? "" : "disabled"}>Anwesenheit speichern</button>
           </form>
         </details>
@@ -3613,7 +3658,7 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null, incl
             Auch nicht eingecheckte Kinder in die Gruppenauswahl aufnehmen</label>
           <p class="muted group-include-absent-help">Sie werden nicht automatisch ausgewählt. Inaktive Camp-Anmeldungen bleiben ausgeschlossen.</p>
           <label class="check-field group-include-coaches"><input id="group-include-coaches" type="checkbox" ${includeCoaches ? "checked" : ""}>
-            Trainer gezielt zur Gruppenauswahl hinzufügen</label>
+            Trainer &amp; Betreuer gezielt zur Gruppenauswahl hinzufügen</label>
           ${candidates.length ? `<div class="table-wrap group-candidates"><table><thead><tr><th>Teilnehmen</th><th>Name</th><th>Anwesenheit</th><th>Alter am Event</th><th>Dauerhafter Skill</th><th>Temporärer Skill</th></tr></thead><tbody>
             ${candidates.map((person) => {
               const savedMember = (initialTeams ?? []).flatMap((team) => team.members).find((member) => member.registrationId === person.registrationId);
@@ -3626,7 +3671,7 @@ async function renderCampGroups(campId, sessionId = null, eventDate = null, incl
             }).join("")}</tbody></table></div>` : `<div class="empty">${includeAbsentCandidates
               ? "Für dieses Camp sind keine aktiven Anmeldungen vorhanden."
               : "Für diesen Tag sind keine Kinder eingecheckt. Aktiviere die Option oben, um auch andere aktive Anmeldungen auszuwählen."}</div>`}
-          ${includeCoaches ? `<div class="group-coach-section"><h3>Trainer gezielt auswählen</h3>
+          ${includeCoaches ? `<div class="group-coach-section"><h3>Trainer &amp; Betreuer gezielt auswählen</h3>
             ${result.coaches.length ? `<div class="table-wrap"><table><thead><tr><th>Auswählen</th><th>Name</th><th>Telefon</th><th>Temporärer Skill</th></tr></thead><tbody>
               ${result.coaches.map((coach) => `<tr>
                 <td><input class="group-select-coach" type="checkbox" value="${coach.participantId}" ${selectedCoachIds.has(coach.participantId) ? "checked" : ""} aria-label="${escapeHtml(coach.firstName)} ${escapeHtml(coach.lastName)} auswählen"></td>

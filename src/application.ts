@@ -244,6 +244,7 @@ const participantInput = z.object({
   emergencyPhone: z.string().max(40).default(""),
   isMember: z.boolean().default(false),
   isCoach: z.boolean().default(false),
+  isCaregiver: z.boolean().default(false),
   preferredFoot: z.enum(["", "links", "rechts", "beidseitig"]).default(""),
   favoriteClub: z.string().trim().max(120).default(""),
   allergies: z.string().max(2000).default(""),
@@ -805,6 +806,45 @@ export function createApplication(options: AppOptions): express.Express {
       camps: db.prepare("SELECT id, title FROM camps ORDER BY starts_on DESC, title COLLATE NOCASE").all(),
       campaigns
     });
+  });
+
+  app.put("/api/camps/:id/staff-attendance", requireAuth, requireCsrf, (request, response) => {
+    const campId = routeId(request, "id");
+    const camp = getScheduleCamp(db, campId);
+    if (!camp) {
+      response.status(404).json({ error: "Camp nicht gefunden." });
+      return;
+    }
+    const schema = z.object({
+      attendance: z.array(z.object({
+        staffId: z.string().uuid(),
+        date: z.string().regex(datePattern).refine(isRealDate),
+        present: z.boolean()
+      })).max(10000)
+    });
+    const parsed = schema.safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({ error: "Ungültige Anwesenheitsdaten." });
+      return;
+    }
+    const save = db.transaction(() => {
+      for (const entry of parsed.data.attendance) {
+        if (entry.date < camp.starts_on || entry.date > camp.ends_on) continue;
+        const staff = db.prepare("SELECT id FROM participants WHERE id = ? AND (is_coach = 1 OR is_caregiver = 1)")
+          .get(entry.staffId);
+        if (!staff) continue;
+        if (entry.present) {
+          db.prepare(`INSERT OR IGNORE INTO camp_day_coaches
+            (id, camp_id, activity_date, coach_id) VALUES (?, ?, ?, ?)`)
+            .run(randomUUID(), campId, entry.date, entry.staffId);
+        } else {
+          db.prepare("DELETE FROM camp_day_coaches WHERE camp_id = ? AND activity_date = ? AND coach_id = ?")
+            .run(campId, entry.date, entry.staffId);
+        }
+      }
+    });
+    save();
+    response.status(204).end();
   });
 
   app.get("/api/admin/newsletter/audience", requireAdmin(db), (request, response) => {
@@ -3000,11 +3040,11 @@ export function createApplication(options: AppOptions): express.Express {
     const createProfile = db.transaction(() => {
       db.prepare(`INSERT INTO participants
         (id, first_name, last_name, birth_date, address, email, phone, emergency_phone,
-         is_member, is_coach, preferred_foot, favorite_club, allergies, food_notes, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+         is_member, is_coach, is_caregiver, preferred_foot, favorite_club, allergies, food_notes, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, input.firstName, input.lastName, input.birthDate, input.address, input.email, input.phone,
-          input.emergencyPhone, Number(input.isMember), Number(input.isCoach), input.preferredFoot,
-          input.favoriteClub, input.allergies, input.foodNotes, input.notes);
+          input.emergencyPhone, Number(input.isMember), Number(input.isCoach), Number(input.isCaregiver),
+          input.preferredFoot, input.favoriteClub, input.allergies, input.foodNotes, input.notes);
       db.prepare("INSERT INTO participant_logs (id, participant_id, event, detail, occurred_at) VALUES (?, ?, ?, ?, ?)")
         .run(randomUUID(), id, "profile_created", "Teilnehmerprofil angelegt", now);
     });
@@ -3022,23 +3062,23 @@ export function createApplication(options: AppOptions): express.Express {
     }
     const participantId = routeId(request, "id");
     const input = parsed.data;
-    if (!input.isCoach) {
+    if (!input.isCoach && !input.isCaregiver) {
       const assignment = db.prepare(`SELECT
         EXISTS(SELECT 1 FROM schedule_activity_coaches WHERE coach_id = ?) OR
         EXISTS(SELECT 1 FROM camp_day_coaches WHERE coach_id = ?) AS assigned`)
         .get(participantId, participantId) as { assigned: number };
       if (assignment.assigned) {
-        response.status(409).json({ error: "Entferne die Trainerzuweisungen aus Zeitplan und Tagesanwesenheit, bevor du den Trainerstatus änderst." });
+        response.status(409).json({ error: "Entferne die Trainer-/Betreuerzuweisungen aus Zeitplan und Tagesanwesenheit, bevor du die Rolle änderst." });
         return;
       }
     }
     const result = db.prepare(`UPDATE participants SET first_name = ?, last_name = ?, birth_date = ?,
-      address = ?, email = ?, phone = ?, emergency_phone = ?, is_member = ?, is_coach = ?,
+      address = ?, email = ?, phone = ?, emergency_phone = ?, is_member = ?, is_coach = ?, is_caregiver = ?,
       preferred_foot = ?, favorite_club = ?, allergies = ?, food_notes = ?, notes = ?,
       updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
       .run(input.firstName, input.lastName, input.birthDate, input.address, input.email, input.phone,
-        input.emergencyPhone, Number(input.isMember), Number(input.isCoach), input.preferredFoot,
-        input.favoriteClub, input.allergies, input.foodNotes, input.notes, participantId);
+        input.emergencyPhone, Number(input.isMember), Number(input.isCoach), Number(input.isCaregiver),
+        input.preferredFoot, input.favoriteClub, input.allergies, input.foodNotes, input.notes, participantId);
     if (result.changes === 0) {
       response.status(404).json({ error: "Teilnehmerprofil nicht gefunden." });
       return;
@@ -3461,7 +3501,7 @@ export function createApplication(options: AppOptions): express.Express {
       ? db.prepare(`SELECT p.id AS participantId, p.first_name AS firstName, p.last_name AS lastName,
           p.birth_date AS birthDate, p.phone, 5 AS skill, NULL AS temporarySkill, 0 AS isPresent,
           NULL AS registrationId
-        FROM participants p WHERE p.is_coach = 1
+        FROM participants p WHERE p.is_coach = 1 OR p.is_caregiver = 1
         ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`).all()
       : [];
     response.json({ date: dateValue, sessions, participants, coaches });
@@ -3489,7 +3529,7 @@ export function createApplication(options: AppOptions): express.Express {
       ? db.prepare(`SELECT p.id AS participantId, p.first_name AS firstName, p.last_name AS lastName,
           p.birth_date AS birthDate, 5 AS skill, NULL AS temporarySkill,
           NULL AS registrationId
-        FROM participants p WHERE p.is_coach = 1 AND p.id IN (${parsed.data.participantIds.map(() => "?").join(", ")})
+        FROM participants p WHERE (p.is_coach = 1 OR p.is_caregiver = 1) AND p.id IN (${parsed.data.participantIds.map(() => "?").join(", ")})
         ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`).all(...parsed.data.participantIds)
       : [];
     if (activeCandidates.length !== parsed.data.registrationIds.length || coaches.length !== parsed.data.participantIds.length) {
@@ -4358,7 +4398,8 @@ export function createApplication(options: AppOptions): express.Express {
         downloadUrl: `/api/camps/${campId}/training-resources/${resource.id}/content?download=1`
       })),
       coaches: db.prepare(`SELECT id, first_name AS firstName, last_name AS lastName
-        FROM participants WHERE is_coach = 1 ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE`).all()
+        FROM participants WHERE is_coach = 1 OR is_caregiver = 1
+        ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE`).all()
     });
   });
 
@@ -4681,20 +4722,14 @@ export function createApplication(options: AppOptions): express.Express {
     }
 
     const coaches = db.prepare(`
-      SELECT DISTINCT p.id, p.first_name AS firstName, p.last_name AS lastName,
-        p.phone, p.notes
+      SELECT p.id, p.first_name AS firstName, p.last_name AS lastName,
+        p.phone, p.notes, p.is_coach AS isCoach, p.is_caregiver AS isCaregiver
       FROM participants p
-      WHERE p.is_coach = 1 AND p.id IN (
-        SELECT coach_id FROM camp_day_coaches WHERE camp_id = ?
-        UNION
-        SELECT ac.coach_id
-        FROM schedule_activity_coaches ac
-        JOIN schedule_activities a ON a.id = ac.activity_id
-        WHERE a.camp_id = ?
-      )
+      WHERE p.is_coach = 1 OR p.is_caregiver = 1
       ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE
-    `).all(campId, campId) as {
+    `).all() as {
       id: string; firstName: string; lastName: string; phone: string; notes: string;
+      isCoach: number; isCaregiver: number;
     }[];
 
     const dayRows = db.prepare(`
@@ -4735,6 +4770,8 @@ export function createApplication(options: AppOptions): express.Express {
           lastName: coach.lastName,
           phone: coach.phone,
           description: coach.notes,
+          isCoach: coach.isCoach === 1,
+          isCaregiver: coach.isCaregiver === 1,
           attendance: [...dates.values()].sort((left, right) => left.date.localeCompare(right.date))
         };
       })
@@ -4762,7 +4799,8 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     const coaches = db.prepare(`SELECT id, first_name AS firstName, last_name AS lastName
-      FROM participants WHERE is_coach = 1 ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE`).all();
+      FROM participants WHERE is_coach = 1 OR is_caregiver = 1
+      ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE`).all();
     const activities = db.prepare(`SELECT id, activity_date AS date, title, description, starts_at AS startsAt,
       ends_at AS endsAt, location, category
       FROM schedule_activities WHERE camp_id = ? AND activity_date BETWEEN ? AND ?
@@ -5382,8 +5420,8 @@ function validateCoachIds(db: Database.Database, coachIds: string[]): string | n
   if (coachIds.length === 0) return null;
   const placeholders = coachIds.map(() => "?").join(", ");
   const count = (db.prepare(`SELECT COUNT(*) AS count FROM participants
-    WHERE is_coach = 1 AND id IN (${placeholders})`).get(...coachIds) as { count: number }).count;
-  return count === coachIds.length ? null : "Alle zugewiesenen Personen müssen als Trainer/in markiert sein.";
+    WHERE (is_coach = 1 OR is_caregiver = 1) AND id IN (${placeholders})`).get(...coachIds) as { count: number }).count;
+  return count === coachIds.length ? null : "Alle zugewiesenen Personen müssen als Trainer/in oder Betreuer/in markiert sein.";
 }
 
 function ensureGalleryUploadToken(db: Database.Database, campId: string): string {
@@ -7105,7 +7143,7 @@ function saveGroupSession(
   if (participantIds.length > 0) {
     const placeholders = [...new Set(participantIds)].map(() => "?").join(", ");
     const coaches = db.prepare(`SELECT COUNT(*) AS count FROM participants
-      WHERE is_coach = 1 AND id IN (${placeholders})`).get(...[...new Set(participantIds)]) as { count: number };
+      WHERE (is_coach = 1 OR is_caregiver = 1) AND id IN (${placeholders})`).get(...[...new Set(participantIds)]) as { count: number };
     if (coaches.count !== new Set(participantIds).size) {
       response.status(400).json({ error: "Alle ausgewählten Trainer müssen gültige Trainerprofile sein." });
       return;
@@ -7187,6 +7225,7 @@ function toParticipantDto(person: ParticipantRecord) {
     emergencyPhone: person.emergency_phone,
     isMember: person.is_member === 1,
     isCoach: person.is_coach === 1,
+    isCaregiver: person.is_caregiver === 1,
     preferredFoot: person.preferred_foot,
     favoriteClub: person.favorite_club,
     allergies: person.allergies,
