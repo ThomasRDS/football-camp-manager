@@ -584,7 +584,7 @@ body.beamer-mode {
 .beamer-screen {
   height: 100%;
   display: grid;
-  grid-template-rows: minmax(86px, 10vh) minmax(0, 1fr);
+  grid-template-rows: minmax(122px, clamp(122px, 14vh, 162px)) minmax(0, 1fr);
   gap: .6vh;
   font-size: clamp(16px, 1.15vw, 22px);
 }
@@ -628,7 +628,7 @@ body.beamer-mode {
 .beamer-status { color: #718198; font-size: .68em; white-space: nowrap; }
 .beamer-qr-link { display: flex; align-items: center; gap: .3rem; padding: .1rem .25rem; border: 1px solid #34516f; border-radius: 7px; background: #102640; color: #f5f8fc; text-decoration: none; }
 .beamer-qr-link:hover { border-color: #86a7c7; background: #173653; }
-.beamer-qr { display: block; width: clamp(72px, 8.5vh, 100px); height: clamp(72px, 8.5vh, 100px); flex: 0 0 auto; padding: 4px; border-radius: 4px; background: #fff; image-rendering: pixelated; }
+.beamer-qr { display: block; width: clamp(108px, 12.75vh, 150px); height: clamp(108px, 12.75vh, 150px); flex: 0 0 auto; padding: 4px; border-radius: 4px; background: #fff; image-rendering: pixelated; }
 .beamer-qr-link span { display: grid; gap: .1em; }
 .beamer-qr-link strong { font-size: .65em; white-space: nowrap; }
 .beamer-qr-link small { color: #b6cae0; font-size: .56em; white-space: nowrap; }
@@ -652,20 +652,22 @@ body.beamer-mode {
 .beamer-league-layout { grid-template-columns: minmax(0, 1.9fr) minmax(310px, .95fr); }
 .beamer-group-layout { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
 .beamer-worldcup-groups-layout { display: grid; grid-template-columns: minmax(0, .82fr) minmax(0, 1.55fr); gap: .8vw; flex: 1; min-height: 0; }
-.beamer-group-standings { display: flex; flex-direction: column; justify-content: space-between; gap: .3vh; min-height: 0; overflow: hidden; }
+.beamer-group-standings { display: flex; flex-direction: column; justify-content: flex-start; gap: .9vh; min-height: 0; overflow: hidden; }
 .beamer-group-standings > section { min-width: 0; overflow: hidden; padding: .18vh .35vw; border: 1px solid #29415e; border-radius: 7px; background: #102640; }
+.beamer-group-standings > section { flex: 0 0 auto; }
 .beamer-group-standings h3 { margin: 0 0 .08em; font-size: .76em; }
-.beamer-group-standings .beamer-table { table-layout: fixed; }
+.beamer-group-standings .beamer-table { width: 100%; table-layout: fixed; }
 .beamer-group-standings .beamer-table th,
 .beamer-group-standings .beamer-table td { padding: .1vh .3vw; line-height: 1.05; }
 .beamer-group-standings .beamer-table th { font-size: .62em; }
 .beamer-group-standings .beamer-table td { font-size: .82em; }
-.beamer-group-standings .beamer-table th:first-child { width: 7%; }
-.beamer-group-standings .beamer-table th:nth-child(2) { width: 49%; }
-.beamer-group-standings .beamer-table th:nth-child(3) { width: 12%; }
-.beamer-group-standings .beamer-table th:nth-child(4) { width: 16%; }
-.beamer-group-standings .beamer-table th:nth-child(5) { width: 16%; }
-.beamer-group-standings .beamer-table td:nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
+.beamer-group-standings .beamer-table th:first-child { width: 12%; }
+.beamer-group-standings .beamer-table th:nth-child(2) { width: 36%; }
+.beamer-group-standings .beamer-table th:nth-child(3) { width: 17%; }
+.beamer-group-standings .beamer-table th:nth-child(4) { width: 20%; }
+.beamer-group-standings .beamer-table th:nth-child(5) { width: 15%; }
+.beamer-group-standings .beamer-table th,
+.beamer-group-standings .beamer-table td { overflow: hidden; text-overflow: ellipsis; }
 .beamer-group-all-matches { min-width: 0; min-height: 0; overflow: hidden; }
 .beamer-group-all-matches .beamer-match-table-wrap { max-width: none; }
 .beamer-columns > section { min-width: 0; overflow: hidden; }

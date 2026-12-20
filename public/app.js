@@ -1105,11 +1105,13 @@ async function renderPublicTournament(token) {
 }
 
 function beamerStandingTable(rows, showRank = false, rankKey = null, compact = false) {
-  return `<div class="beamer-table-wrap"><table class="beamer-table"><thead><tr>${showRank ? "<th>#</th>" : ""}
-    <th>Mannschaft</th>${compact ? "<th>Sp</th><th>TD</th><th>Pkt.</th>" : "<th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Pkt.</th>"}</tr></thead>
+  const headers = compact
+    ? "<th>Platz</th><th>Mannschaft</th><th>Anz. Spiele</th><th>Torverhältnis</th><th>Punkte</th>"
+    : `${showRank ? "<th>#</th>" : ""}<th>Mannschaft</th><th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Pkt.</th>`;
+  return `<div class="beamer-table-wrap"><table class="beamer-table"><thead><tr>${headers}</tr></thead>
     <tbody>${rows.map((row, index) => `<tr>${showRank ? `<td>${escapeHtml(rankKey ? row[rankKey] : index + 1)}</td>` : ""}
       <td>${escapeHtml(row.name)}</td><td>${row.played}</td>${compact
-        ? `<td>${row.goalDifference > 0 ? "+" : ""}${row.goalDifference}</td><td>${row.points}</td>`
+        ? `<td>${row.goalsFor}:${row.goalsAgainst}</td><td>${row.points}</td>`
         : `<td>${row.wins}</td><td>${row.draws}</td><td>${row.losses}</td><td>${row.goalsFor}:${row.goalsAgainst}</td>
           <td>${row.goalDifference > 0 ? "+" : ""}${row.goalDifference}</td><td>${row.points}</td>`}</tr>`).join("")}</tbody></table></div>`;
 }
