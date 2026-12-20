@@ -42,6 +42,7 @@ export function createSmtpRegistrationMailer(
     host,
     port,
     secure: port === 465,
+    requireTLS: port !== 465,
     auth: { user: username, pass: password }
   });
   return {

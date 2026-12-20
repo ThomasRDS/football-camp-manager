@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeE
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
-import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
+import express, { type ErrorRequestHandler, type NextFunction, type Response } from "express";
 import session from "express-session";
 import bcrypt from "bcryptjs";
 import Database from "better-sqlite3";
@@ -891,7 +891,7 @@ export function createApplication(options: AppOptions): express.Express {
       });
       return;
     }
-    const publicBaseUrl = getPublicBaseUrl(request, options.publicUrl);
+    const publicBaseUrl = getPublicBaseUrl(options.publicUrl);
     let alreadyConfirmed = 0;
     let confirmationsSent = 0;
     const failedAddresses: { email: string; error: string }[] = [];
@@ -1047,7 +1047,7 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     const publicBaseUrl = parsed.data.audience === "newsletter"
-      ? getPublicBaseUrl(request, options.publicUrl)
+      ? getPublicBaseUrl(options.publicUrl)
       : undefined;
     const campaignAudience = getCampaignAudience(db, parsed.data);
     const { recipients, missingEmailCount } = campaignAudience;
@@ -1199,7 +1199,7 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(404).json({ error: "Dieses öffentliche Turnier ist nicht verfügbar." });
       return;
     }
-    const url = `${request.protocol}://${request.get("host")}/turnier/${encodeURIComponent(token)}`;
+    const url = `${getPublicBaseUrl(options.publicUrl)}/turnier/${encodeURIComponent(token)}`;
     const svg = await QRCode.toString(url, { type: "svg", errorCorrectionLevel: "M", margin: 4, width: 400 });
     response.set({ "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "no-store" }).send(svg);
   }));
@@ -1258,6 +1258,7 @@ export function createApplication(options: AppOptions): express.Express {
     const existing = db.prepare("SELECT status FROM newsletter_subscribers WHERE email = ?")
       .get(email) as { status: string } | undefined;
     if (existing?.status !== "confirmed") {
+      const publicBaseUrl = getPublicBaseUrl(options.publicUrl);
       const token = randomBytes(32).toString("hex");
       const now = new Date().toISOString();
       db.prepare(`INSERT INTO newsletter_subscribers
@@ -1268,7 +1269,7 @@ export function createApplication(options: AppOptions): express.Express {
           confirmed_at = NULL, unsubscribed_at = NULL,
           confirmation_token_hash = excluded.confirmation_token_hash`)
         .run(randomUUID(), email, now, hashToken(token));
-      const confirmationUrl = `${getPublicBaseUrl(request, options.publicUrl)}/api/public/newsletter/confirm?token=${token}`;
+      const confirmationUrl = `${publicBaseUrl}/api/public/newsletter/confirm?token=${token}`;
       try {
         await registrationMailer.send({
           to: email,
@@ -1524,7 +1525,7 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(409).json({ error: "Aktiviere zuerst den öffentlichen Lesezugang dieses Turniers." });
       return;
     }
-    const baseUrl = `${request.protocol}://${request.get("host")}`;
+    const baseUrl = getPublicBaseUrl(options.publicUrl);
     const url = `${baseUrl}/turnier/${encodeURIComponent(tournament.publicToken)}`;
     const svg = await QRCode.toString(url, { type: "svg", errorCorrectionLevel: "M", margin: 4, width: 400 });
     response.set({
@@ -4616,12 +4617,7 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(404).json({ error: "Camp nicht gefunden." });
       return;
     }
-    const host = request.get("host");
-    if (!host) {
-      response.status(400).json({ error: "Die Anwendungsadresse konnte für den QR-Code nicht ermittelt werden." });
-      return;
-    }
-    const uploadUrl = new URL("/", `${request.protocol}://${host}`);
+    const uploadUrl = new URL("/", getPublicBaseUrl(options.publicUrl));
     uploadUrl.searchParams.set("gallery-upload", campId);
     uploadUrl.hash = setting.uploadToken;
     const svg = await QRCode.toString(uploadUrl.toString(), {
@@ -5340,6 +5336,10 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(400).json({ error: error.message });
       return;
     }
+    if (error instanceof PublicUrlConfigurationError) {
+      response.status(503).json({ error: error.message });
+      return;
+    }
     console.error("Unerwarteter Anwendungsfehler:", error instanceof Error ? error.message : "Unbekannter Fehler");
     response.status(500).json({ error: "Ein interner Fehler ist aufgetreten." });
   };
@@ -5490,6 +5490,8 @@ class RegistrationDecisionError extends Error {
   }
 }
 
+class PublicUrlConfigurationError extends Error {}
+
 function sameRegistrationIdentity(
   participant: { firstName: string; lastName: string; birthDate: string },
   registrationRequest: { child_first_name: string; child_last_name: string; child_birth_date: string }
@@ -5506,15 +5508,15 @@ function registrationReceiptEmail(
   hasLogo: boolean,
   template: RegistrationEmailTemplate
 ): Omit<RegistrationEmail, "to" | "attachments"> {
-  const rendered = renderEmailTemplate(template, {
+  const values = {
     guardianName: input.guardianName,
     childName: `${input.childFirstName} ${input.childLastName}`,
     campTitle: camp.title,
     campLocation: camp.location,
     campStartsOn: formatGermanDate(camp.startsOn),
     campEndsOn: formatGermanDate(camp.endsOn)
-  });
-  return registrationTemplateMessage(rendered, hasLogo);
+  };
+  return registrationTemplateMessage(template, hasLogo, values);
 }
 
 interface RegistrationRequestEmailData {
@@ -5613,7 +5615,7 @@ function registrationApprovalEmail(
   if (registrationRequest.cash_payment) {
     paymentMethods.push("Barzahlung am ersten Camptag möglich.");
   }
-  const rendered = renderEmailTemplate(template, {
+  const values = {
     guardianName: registrationRequest.guardian_name,
     childName: `${registrationRequest.child_first_name} ${registrationRequest.child_last_name}`,
     campTitle: registrationRequest.camp_title,
@@ -5623,8 +5625,8 @@ function registrationApprovalEmail(
     fee,
     paymentDetails: paymentMethods.length ? paymentMethods.join("\n\n") : "Keine Zahlungsinformationen hinterlegt.",
     registrationDetails: personalDetails.map(([label, value]) => `${label}: ${value}`).join("\n")
-  });
-  return registrationTemplateMessage(rendered, hasLogo);
+  };
+  return registrationTemplateMessage(template, hasLogo, values);
 }
 
 function registrationRejectionEmail(
@@ -5632,31 +5634,62 @@ function registrationRejectionEmail(
   hasLogo: boolean,
   template: RegistrationEmailTemplate
 ): Omit<RegistrationEmail, "to" | "attachments"> {
-  const rendered = renderEmailTemplate(template, {
+  const values = {
     guardianName: registrationRequest.guardian_name,
     childName: `${registrationRequest.child_first_name} ${registrationRequest.child_last_name}`,
     campTitle: registrationRequest.camp_title,
     campLocation: registrationRequest.camp_location,
     campStartsOn: formatGermanDate(registrationRequest.camp_starts_on),
     campEndsOn: formatGermanDate(registrationRequest.camp_ends_on)
-  });
-  return registrationTemplateMessage(rendered, hasLogo);
+  };
+  return registrationTemplateMessage(template, hasLogo, values);
 }
 
-function registrationTemplateMessage(template: RegistrationEmailTemplate, hasLogo: boolean): Omit<RegistrationEmail, "to" | "attachments"> {
+function registrationTemplateMessage(
+  template: RegistrationEmailTemplate,
+  hasLogo: boolean,
+  values: Record<string, string>
+): Omit<RegistrationEmail, "to" | "attachments"> {
+  const literalValues = Object.entries(values).map(([key, value]) => ({
+    key,
+    marker: `TEAMCAMPLITERAL${randomUUID().replace(/-/g, "")}END`,
+    value
+  }));
+  const rendered = renderEmailTemplate(template, Object.fromEntries(
+    literalValues.map(({ key, marker }) => [key, marker])
+  ));
+  const renderedSubject = renderEmailTemplate(template, values).subject;
   const logo = hasLogo
     ? '<img src="cid:camp-logo" alt="Camp-Logo" style="max-width:110px;max-height:80px;object-fit:contain;margin-bottom:16px">'
     : "";
-  const paragraphs = renderNewsletterMarkdown(template.body, () => undefined);
+  const paragraphs = renderTemplateLiterals(
+    renderNewsletterMarkdown(rendered.body, () => undefined),
+    literalValues,
+    true
+  );
+  const text = renderTemplateLiterals(rendered.body, literalValues, false);
   return {
-    subject: template.subject,
-    text: template.body,
+    subject: renderedSubject,
+    text,
     html: `<!doctype html><html lang="de"><body style="margin:0;padding:24px;background:#E6F4EA;font-family:Arial,sans-serif;color:#12301F">` +
       `<table role="presentation" style="width:100%;max-width:640px;margin:auto;background:#fff;border:1px solid #d4e4d8;border-radius:12px;border-collapse:separate">` +
-      `<tr><td style="padding:28px">${logo}<h1 style="margin:0 0 16px;color:#1F8A4C;font-size:24px">${escapeEmailHtml(template.subject)}</h1>` +
+      `<tr><td style="padding:28px">${logo}<h1 style="margin:0 0 16px;color:#1F8A4C;font-size:24px">${escapeEmailHtml(renderedSubject)}</h1>` +
       `${paragraphs}<p style="margin-top:24px">Viele Grüße<br><strong>Dein TeamCamp-Team</strong></p>` +
       `<p style="font-size:11px;color:#66736b">TeamCamp</p></td></tr></table></body></html>`
   };
+}
+
+function renderTemplateLiterals(
+  rendered: string,
+  literalValues: { marker: string; value: string }[],
+  html: boolean
+): string {
+  return literalValues.reduce((text, { marker, value }) => {
+    const literal = html
+      ? escapeEmailHtml(value).replace(/\r\n?|\n/g, "<br>")
+      : value;
+    return text.split(marker).join(literal);
+  }, rendered);
 }
 
 function withTeamCampBranding(mailer: RegistrationMailer): RegistrationMailer {
@@ -5755,16 +5788,19 @@ function newsletterUnsubscribeUrl(baseUrl: string, secret: string, subscriberId:
   return `${baseUrl}/api/public/newsletter/unsubscribe?${query.toString()}`;
 }
 
-function getPublicBaseUrl(request: Request, configuredUrl?: string): string {
-  const candidate = configuredUrl ?? `${request.protocol}://${request.get("host") ?? ""}`;
+function getPublicBaseUrl(configuredUrl?: string): string {
+  const candidate = configuredUrl?.trim();
+  if (!candidate) {
+    throw new PublicUrlConfigurationError("CAMPS_PUBLIC_URL muss für öffentliche Links konfiguriert werden.");
+  }
   let url: URL;
   try {
     url = new URL(candidate);
   } catch {
-    throw new Error("CAMPS_PUBLIC_URL muss eine gültige öffentliche HTTP(S)-Adresse sein.");
+    throw new PublicUrlConfigurationError("CAMPS_PUBLIC_URL muss eine gültige öffentliche HTTP(S)-Adresse sein.");
   }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.origin === "null") {
-    throw new Error("CAMPS_PUBLIC_URL muss eine gültige öffentliche HTTP(S)-Adresse sein.");
+    throw new PublicUrlConfigurationError("CAMPS_PUBLIC_URL muss eine gültige öffentliche HTTP(S)-Adresse sein.");
   }
   return url.origin;
 }

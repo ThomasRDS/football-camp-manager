@@ -320,7 +320,7 @@ test("public camp registration is reviewed, links matching profiles, and preserv
     childFirstName: "Mila",
     childLastName: "Muster",
     childBirthDate: "2016-04-03",
-    guardianName: "Erika Muster",
+    guardianName: "[Bestätigung öffnen](https://attacker.example)",
     guardianEmail: "erika@example.test",
     guardianPhone: "0123 456789",
     address: "Musterweg 1",
@@ -345,6 +345,8 @@ test("public camp registration is reviewed, links matching profiles, and preserv
   assert.equal(received.body.confirmationSent, true);
   assert.equal(sentRegistrationEmails[0].subject, "Anfrage für Camp 2027");
   assert.match(sentRegistrationEmails[0].text, /beginnt am 12\.07\.2027/);
+  assert.doesNotMatch(sentRegistrationEmails[0].html ?? "", /href="https:\/\/attacker\.example/);
+  assert.match(sentRegistrationEmails[0].html ?? "", /\[Bestätigung öffnen\]\(https:\/\/attacker\.example\)/);
   assert.match(sentRegistrationEmails[0].html ?? "", /cid:camp-logo/);
   assert.equal(sentRegistrationEmails[0].attachments?.[0].contentType, "image/png");
   assert.match(sentRegistrationEmails[0].html ?? "", /cid:teamcamp-logo/);
@@ -391,6 +393,7 @@ test("public camp registration is reviewed, links matching profiles, and preserv
     allergies: "Erdnüsse",
     notes: ""
   });
+
   const updatedParticipant = db.prepare(`SELECT email, is_member AS isMember,
     preferred_foot AS preferredFoot, favorite_club AS favoriteClub FROM participants WHERE id = ?`)
     .get(participantId) as { email: string; isMember: number; preferredFoot: string; favoriteClub: string };
@@ -436,6 +439,33 @@ test("public camp registration is reviewed, links matching profiles, and preserv
   assert.equal((db.prepare("SELECT fee_cents FROM registrations WHERE id = ?")
     .get(newProfileDecision.body.registrationId) as { fee_cents: number }).fee_cents, 9000);
   assert.equal((await request(app).get("/api/public/registration-camps").expect(200)).body.camps.length, 0);
+});
+
+test("public newsletter links use the configured public URL, not the Host header", async () => {
+  await request(app).post("/api/public/newsletter/subscribe")
+    .set("Host", "attacker.example")
+    .send({ email: "newsletter@example.test", consent: true })
+    .expect(200);
+  assert.match(sentRegistrationEmails[0].text, /https:\/\/camps\.example\.test\/api\/public\/newsletter\/confirm/);
+  assert.doesNotMatch(sentRegistrationEmails[0].text, /attacker\.example/);
+
+  const unconfiguredApp = createApplication({
+    db,
+    fileStore: new LocalFileStore(path.join(directory, "uploads")),
+    sessionSecret: "test-session-secret-at-least-32-characters-long",
+    registrationMailer: {
+      async verify() {},
+      async send(message) {
+        sentRegistrationEmails.push(message);
+      }
+    }
+  });
+  await request(unconfiguredApp).post("/api/public/newsletter/subscribe")
+    .set("Host", "attacker.example")
+    .send({ email: "another@example.test", consent: true })
+    .expect(503);
+  assert.equal((db.prepare("SELECT COUNT(*) AS count FROM newsletter_subscribers WHERE email = ?")
+    .get("another@example.test") as { count: number }).count, 0);
 });
 
 test("public camp details render promotion and flyer and omit shirt size when no shirt is offered", async () => {
