@@ -1104,33 +1104,35 @@ async function renderPublicTournament(token) {
   document.querySelector("#public-phase-filter")?.addEventListener("change", updateMatches);
 }
 
-function beamerStandingTable(rows, showRank = false, rankKey = null) {
+function beamerStandingTable(rows, showRank = false, rankKey = null, compact = false) {
   return `<div class="beamer-table-wrap"><table class="beamer-table"><thead><tr>${showRank ? "<th>#</th>" : ""}
-    <th>Mannschaft</th><th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Pkt.</th></tr></thead>
+    <th>Mannschaft</th>${compact ? "<th>Sp</th><th>TD</th><th>Pkt.</th>" : "<th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Pkt.</th>"}</tr></thead>
     <tbody>${rows.map((row, index) => `<tr>${showRank ? `<td>${escapeHtml(rankKey ? row[rankKey] : index + 1)}</td>` : ""}
-      <td>${escapeHtml(row.name)}</td><td>${row.played}</td><td>${row.wins}</td><td>${row.draws}</td><td>${row.losses}</td>
-      <td>${row.goalsFor}:${row.goalsAgainst}</td><td>${row.goalDifference > 0 ? "+" : ""}${row.goalDifference}</td><td>${row.points}</td></tr>`).join("")}</tbody></table></div>`;
+      <td>${escapeHtml(row.name)}</td><td>${row.played}</td>${compact
+        ? `<td>${row.goalDifference > 0 ? "+" : ""}${row.goalDifference}</td><td>${row.points}</td>`
+        : `<td>${row.wins}</td><td>${row.draws}</td><td>${row.losses}</td><td>${row.goalsFor}:${row.goalsAgainst}</td>
+          <td>${row.goalDifference > 0 ? "+" : ""}${row.goalDifference}</td><td>${row.points}</td>`}</tr>`).join("")}</tbody></table></div>`;
 }
 
 function beamerMatches(matches, showGroup = false, groupLabel = "Gr.") {
-  return `<div class="beamer-table-wrap beamer-match-table-wrap"><table class="beamer-table beamer-match-table${showGroup ? " beamer-match-table-with-group" : ""}"><thead><tr>
-    <th>Nr.</th>${showGroup ? `<th>${escapeHtml(groupLabel)}</th>` : ""}<th>Heim</th><th>Erg.</th><th>Gast</th><th>Pl.</th><th>Zeit</th></tr></thead><tbody>
+  const groupTable = showGroup;
+  return `<div class="beamer-table-wrap beamer-match-table-wrap"><table class="beamer-table beamer-match-table${groupTable ? " beamer-match-table-groups" : ""}"><thead><tr>
+    ${groupTable
+      ? `<th>SpNr</th><th>Feld</th><th>${escapeHtml(groupLabel)}</th><th>Zeit</th><th>Mannschaft 1</th><th>Ergebnis</th><th>Mannschaft 2</th>`
+      : "<th>Nr.</th><th>Heim</th><th>Erg.</th><th>Gast</th><th>Pl.</th><th>Zeit</th>"}</tr></thead><tbody>
     ${matches.map((match) => `<tr><td>${match.number}</td>
-      ${showGroup ? `<td>${escapeHtml(beamerShortGroup(match.groupName || `Gruppe ${match.groupNumber}`))}</td>` : ""}
+      ${groupTable
+        ? `<td>${match.court}</td><td>${escapeHtml(beamerShortGroup(match.groupName || `Gruppe ${match.groupNumber}`))}</td>
+          <td>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "–"}</td>`
+        : ""}
       <td title="${escapeHtml(match.homeTeam)}">${escapeHtml(match.homeTeam)}</td>
       <td class="beamer-score">${match.homeScore === null ? "–" : `${match.homeScore} : ${match.awayScore}`}</td>
-      <td title="${escapeHtml(match.awayTeam)}">${escapeHtml(match.awayTeam)}</td><td>${match.court}</td>
-      <td>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "–"}</td></tr>`).join("")}</tbody></table></div>`;
+      <td title="${escapeHtml(match.awayTeam)}">${escapeHtml(match.awayTeam)}</td>${groupTable ? "" : `<td>${match.court}</td>
+        <td>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "–"}</td>`}</tr>`).join("")}</tbody></table></div>`;
 }
 
 function beamerShortGroup(name) {
   return name.replace(/^Gruppe\s*/i, "");
-}
-
-function beamerGroupRail(groups) {
-  return `<aside class="beamer-group-rail" aria-label="Gruppen">
-    ${groups.map((group) => `<span title="${escapeHtml(group.name)}">${escapeHtml(beamerShortGroup(group.name))}</span>`).join("")}
-  </aside>`;
 }
 
 function beamerKnockoutMatch(match, roundIndex, slot) {
@@ -1292,36 +1294,33 @@ function buildBeamerSlides(tournament) {
     }
   }
   if (tournament.system === "worldCup") {
-    const groupNames = new Map(tournament.groups.map((group) => [group.groupNumber, group.name]));
-    for (let offset = 0; offset < tournament.groups.length; offset += 4) {
-      const groups = tournament.groups.slice(offset, offset + 4);
-      const page = tournament.groups.length > 4 ? ` · Gruppen ${offset + 1}–${offset + groups.length}` : "";
-      slides.push({
-        title: `Gruppenübersicht · Tabellenstand${page}`,
-        content: `<div class="beamer-group-standings group-count-${groups.length}">${groups.map((group) => `
-          <section><h3>${escapeHtml(group.name)}</h3>${beamerStandingTable(group.standings, true)}</section>`).join("")}</div>`
-      });
-    }
-    const matchdays = new Map();
-    for (const match of groupMatches) {
-      const dayMatches = matchdays.get(match.round) ?? [];
-      dayMatches.push(match);
-      matchdays.set(match.round, dayMatches);
-    }
-    for (const [matchday, matches] of [...matchdays].sort(([left], [right]) => left - right)) {
-      const groupMatchCapacity = Math.max(6, rowsPerSlide - 1);
-      for (let offset = 0; offset < matches.length; offset += groupMatchCapacity) {
-        const pageMatches = matches.slice(offset, offset + groupMatchCapacity);
-        const segment = matches.length > groupMatchCapacity ? ` · Spiele ${offset + 1}–${offset + pageMatches.length}` : "";
-        const pageGroups = tournament.groups.filter((group) =>
-          pageMatches.some((match) => match.groupNumber === group.groupNumber));
+    const groupsPerSlide = 4;
+    const groupMatchCapacity = Math.max(8, Math.floor(
+      (window.innerHeight - Math.max(72, window.innerHeight * .1) - 150) /
+      Math.max(18, window.innerHeight * .024)
+    ));
+    for (let offset = 0; offset < tournament.groups.length; offset += groupsPerSlide) {
+      const groups = tournament.groups.slice(offset, offset + groupsPerSlide);
+      const groupNumbers = new Set(groups.map((group) => group.groupNumber));
+      const matches = groupMatches
+        .filter((match) => groupNumbers.has(match.groupNumber))
+        .sort((left, right) => left.number - right.number);
+      const pageCount = Math.max(1, Math.ceil(matches.length / groupMatchCapacity));
+      for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+        const pageMatches = matches.slice(pageIndex * groupMatchCapacity, (pageIndex + 1) * groupMatchCapacity);
+        const segment = pageCount > 1
+          ? ` · Spiele ${pageIndex * groupMatchCapacity + 1}–${pageIndex * groupMatchCapacity + pageMatches.length}`
+          : "";
         slides.push({
-          title: `Gruppenspiele · Spieltag ${matchday}${segment}`,
-          content: `<div class="beamer-group-fixture-layout">
-            ${beamerGroupRail(pageGroups)}
-            <section class="beamer-group-all-matches"><h3>Alle Spiele</h3>${beamerMatches(pageMatches.map((match) => ({
-              ...match, groupName: groupNames.get(match.groupNumber)
-            })), true)}</section>
+          title: `Gruppenphase · Tabellen & alle Spiele${segment}`,
+          content: `<div class="beamer-worldcup-groups-layout">
+            <aside class="beamer-group-standings" aria-label="Gruppentabellen">
+              ${groups.map((group) => `<section><h3>Grp ${escapeHtml(beamerShortGroup(group.name))}</h3>
+                ${beamerStandingTable(group.standings, true, null, true)}</section>`).join("")}
+            </aside>
+            <section class="beamer-group-all-matches">
+              ${beamerMatches(pageMatches, true, "Grp")}
+            </section>
           </div>`
         });
       }

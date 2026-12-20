@@ -584,7 +584,7 @@ body.beamer-mode {
 .beamer-screen {
   height: 100%;
   display: grid;
-  grid-template-rows: minmax(64px, 9vh) minmax(0, 1fr);
+  grid-template-rows: minmax(86px, 10vh) minmax(0, 1fr);
   gap: .6vh;
   font-size: clamp(16px, 1.15vw, 22px);
 }
@@ -628,7 +628,7 @@ body.beamer-mode {
 .beamer-status { color: #718198; font-size: .68em; white-space: nowrap; }
 .beamer-qr-link { display: flex; align-items: center; gap: .3rem; padding: .1rem .25rem; border: 1px solid #34516f; border-radius: 7px; background: #102640; color: #f5f8fc; text-decoration: none; }
 .beamer-qr-link:hover { border-color: #86a7c7; background: #173653; }
-.beamer-qr { display: block; width: clamp(38px, 6vh, 52px); height: clamp(38px, 6vh, 52px); flex: 0 0 auto; padding: 2px; border-radius: 4px; background: #fff; image-rendering: pixelated; }
+.beamer-qr { display: block; width: clamp(72px, 8.5vh, 100px); height: clamp(72px, 8.5vh, 100px); flex: 0 0 auto; padding: 4px; border-radius: 4px; background: #fff; image-rendering: pixelated; }
 .beamer-qr-link span { display: grid; gap: .1em; }
 .beamer-qr-link strong { font-size: .65em; white-space: nowrap; }
 .beamer-qr-link small { color: #b6cae0; font-size: .56em; white-space: nowrap; }
@@ -651,21 +651,23 @@ body.beamer-mode {
 .beamer-columns { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 1vw; min-height: 0; flex: 1; }
 .beamer-league-layout { grid-template-columns: minmax(0, 1.9fr) minmax(310px, .95fr); }
 .beamer-group-layout { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
-.beamer-group-standings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: .8vw; flex: 1; min-height: 0; }
-.beamer-group-standings.group-count-1 { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.beamer-group-standings.group-count-2 { grid-template-rows: minmax(0, 1fr); }
-.beamer-group-standings.group-count-3 { grid-template-rows: repeat(2, minmax(0, 1fr)); }
-.beamer-group-standings > section { min-width: 0; overflow: hidden; padding: .45vw; border: 1px solid #29415e; border-radius: 8px; background: #102640; }
+.beamer-worldcup-groups-layout { display: grid; grid-template-columns: minmax(0, .82fr) minmax(0, 1.55fr); gap: .8vw; flex: 1; min-height: 0; }
+.beamer-group-standings { display: flex; flex-direction: column; justify-content: space-between; gap: .3vh; min-height: 0; overflow: hidden; }
+.beamer-group-standings > section { min-width: 0; overflow: hidden; padding: .18vh .35vw; border: 1px solid #29415e; border-radius: 7px; background: #102640; }
+.beamer-group-standings h3 { margin: 0 0 .08em; font-size: .76em; }
+.beamer-group-standings .beamer-table { table-layout: fixed; }
 .beamer-group-standings .beamer-table th,
-.beamer-group-standings .beamer-table td { padding: .3vh .4vw; }
-.beamer-group-fixtures { display: flex; flex: 1; min-height: 0; align-items: center; }
-.beamer-group-fixtures .beamer-table-wrap { max-height: 100%; }
-.beamer-group-fixture-layout { display: grid; grid-template-columns: minmax(84px, .14fr) minmax(0, .86fr); gap: .8vw; flex: 1; min-height: 0; }
-.beamer-group-rail { display: grid; grid-auto-rows: minmax(0, 1fr); align-content: center; gap: .45vh; min-height: 0; }
-.beamer-group-rail span { display: flex; align-items: center; justify-content: center; min-height: 0; padding: .35rem; overflow: hidden; border: 1px solid #31516f; border-radius: 7px; background: #173653; color: #f0c45a; font-size: clamp(16px, 1.4vw, 25px); font-weight: 850; text-overflow: ellipsis; }
-.beamer-group-all-matches { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.beamer-group-all-matches h3 { margin-bottom: .2em; }
-.beamer-group-all-matches .beamer-match-table-wrap { align-self: flex-start; max-height: 100%; }
+.beamer-group-standings .beamer-table td { padding: .1vh .3vw; line-height: 1.05; }
+.beamer-group-standings .beamer-table th { font-size: .62em; }
+.beamer-group-standings .beamer-table td { font-size: .82em; }
+.beamer-group-standings .beamer-table th:first-child { width: 7%; }
+.beamer-group-standings .beamer-table th:nth-child(2) { width: 49%; }
+.beamer-group-standings .beamer-table th:nth-child(3) { width: 12%; }
+.beamer-group-standings .beamer-table th:nth-child(4) { width: 16%; }
+.beamer-group-standings .beamer-table th:nth-child(5) { width: 16%; }
+.beamer-group-standings .beamer-table td:nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
+.beamer-group-all-matches { min-width: 0; min-height: 0; overflow: hidden; }
+.beamer-group-all-matches .beamer-match-table-wrap { max-width: none; }
 .beamer-columns > section { min-width: 0; overflow: hidden; }
 .beamer-columns > aside { min-width: 0; overflow: hidden; }
 .beamer-standings { display: flex; flex-direction: column; min-height: 0; }
@@ -748,28 +750,33 @@ body.beamer-mode {
 .beamer-table td:first-child { color: #a9bdd4; }
 .beamer-match-table-wrap { max-width: 1180px; }
 .beamer-match-table { width: 100%; min-width: 0; table-layout: fixed; }
-.beamer-match-table:not(.beamer-match-table-with-group) th:nth-child(1) { width: 6%; }
-.beamer-match-table:not(.beamer-match-table-with-group) th:nth-child(2),
-.beamer-match-table:not(.beamer-match-table-with-group) th:nth-child(4) { width: 29%; }
-.beamer-match-table:not(.beamer-match-table-with-group) th:nth-child(3) { width: 12%; }
-.beamer-match-table:not(.beamer-match-table-with-group) th:nth-child(5) { width: 10%; }
-.beamer-match-table:not(.beamer-match-table-with-group) th:nth-child(6) { width: 14%; }
-.beamer-match-table-with-group th:nth-child(1) { width: 5%; }
-.beamer-match-table-with-group th:nth-child(2) { width: 9%; }
-.beamer-match-table-with-group th:nth-child(3),
-.beamer-match-table-with-group th:nth-child(5) { width: 25%; }
-.beamer-match-table-with-group th:nth-child(4) { width: 11%; }
-.beamer-match-table-with-group th:nth-child(6) { width: 9%; }
-.beamer-match-table-with-group th:nth-child(7) { width: 16%; }
-.beamer-match-table td:nth-child(2),
-.beamer-match-table td:nth-child(4),
-.beamer-match-table-with-group td:nth-child(3),
-.beamer-match-table-with-group td:nth-child(5) { overflow: hidden; text-overflow: ellipsis; }
-.beamer-match-table:not(.beamer-match-table-with-group) td:nth-child(3),
-.beamer-match-table-with-group td:nth-child(4) { text-align: center; }
-.beamer-group-all-matches .beamer-table th,
-.beamer-group-all-matches .beamer-table td { padding: .3vh .4vw; }
-.beamer-group-all-matches .beamer-table td { font-size: .88em; }
+.beamer-match-table:not(.beamer-match-table-groups) th:nth-child(1) { width: 6%; }
+.beamer-match-table:not(.beamer-match-table-groups) th:nth-child(2),
+.beamer-match-table:not(.beamer-match-table-groups) th:nth-child(4) { width: 29%; }
+.beamer-match-table:not(.beamer-match-table-groups) th:nth-child(3) { width: 12%; }
+.beamer-match-table:not(.beamer-match-table-groups) th:nth-child(5) { width: 10%; }
+.beamer-match-table:not(.beamer-match-table-groups) th:nth-child(6) { width: 14%; }
+.beamer-match-table:not(.beamer-match-table-groups) td:nth-child(2),
+.beamer-match-table:not(.beamer-match-table-groups) td:nth-child(4) { overflow: hidden; text-overflow: ellipsis; }
+.beamer-match-table-groups { table-layout: fixed; }
+.beamer-match-table-groups th:nth-child(1) { width: 7%; }
+.beamer-match-table-groups th:nth-child(2),
+.beamer-match-table-groups th:nth-child(3) { width: 7%; }
+.beamer-match-table-groups th:nth-child(4) { width: 11%; }
+.beamer-match-table-groups th:nth-child(5),
+.beamer-match-table-groups th:nth-child(7) { width: 29%; }
+.beamer-match-table-groups th:nth-child(6) { width: 10%; }
+.beamer-match-table-groups th,
+.beamer-match-table-groups td { padding: .1vh .3vw; line-height: 1.1; }
+.beamer-match-table-groups th { font-size: .68em; }
+.beamer-match-table-groups td { font-size: .82em; }
+.beamer-match-table-groups td:nth-child(5),
+.beamer-match-table-groups td:nth-child(7) { overflow: hidden; text-overflow: ellipsis; }
+.beamer-match-table:not(.beamer-match-table-groups) td:nth-child(3),
+.beamer-match-table-groups td:nth-child(2),
+.beamer-match-table-groups td:nth-child(3),
+.beamer-match-table-groups td:nth-child(4),
+.beamer-match-table-groups td:nth-child(6) { text-align: center; }
 .beamer-table .beamer-score { color: #fff; font-size: 1.2em; font-weight: 850; text-align: center; }
 .beamer-standings-full { width: min(100%, 1500px); margin: auto; }
 .beamer-standings-full .beamer-table td { padding: .6vh .75vw; font-size: 1.05em; }
