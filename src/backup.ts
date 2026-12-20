@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir, stat, unlink } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import Database from "better-sqlite3";
 
@@ -38,9 +38,9 @@ export async function createBackup(dataDirectory: string, database: Database.Dat
   const cutoff = Date.now() - BACKUP_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   for (const entry of await readdir(backupDirectory)) {
     const fullPath = path.join(backupDirectory, entry);
-    const info = await stat(fullPath);
+    const info = await lstat(fullPath);
     if (info.mtimeMs < cutoff) {
-      await unlink(fullPath);
+      await rm(fullPath, { recursive: true, force: true });
       removedFiles += 1;
     }
   }

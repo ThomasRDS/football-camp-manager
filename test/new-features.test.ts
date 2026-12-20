@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import request from "supertest";
@@ -166,14 +166,23 @@ test("backup endpoint creates a database snapshot and requires CSRF", async () =
   // Ohne CSRF-Token wird die Schreiboperation abgelehnt.
   await agent.post("/api/admin/backup").send({}).expect(403);
 
+  const backupDirectory = path.join(directory, "backups");
+  const oldUploadsBackup = path.join(backupDirectory, "camps-uploads-old");
+  await mkdir(oldUploadsBackup, { recursive: true });
+  await writeFile(path.join(oldUploadsBackup, "upload.bin"), "old backup");
+  const oldTimestamp = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+  await utimes(oldUploadsBackup, oldTimestamp, oldTimestamp);
+
   process.env.CAMPS_DATA_DIR = directory;
   try {
     const result = await agent.post("/api/admin/backup").set("X-CSRF-Token", token).send({}).expect(200);
     assert.equal(result.body.message, "Backup erstellt.");
     assert.ok(result.body.databasePath.includes("camps-backup-"));
-    const backupDirectory = path.join(directory, "backups");
     const { readdirSync } = await import("node:fs");
-    assert.ok(readdirSync(backupDirectory).some((entry) => entry.startsWith("camps-backup-") && entry.endsWith(".sqlite")));
+    const entries = readdirSync(backupDirectory);
+    assert.ok(entries.some((entry) => entry.startsWith("camps-backup-") && entry.endsWith(".sqlite")));
+    assert.equal(result.body.removedFiles, 1);
+    assert.ok(!entries.includes("camps-uploads-old"));
   } finally {
     delete process.env.CAMPS_DATA_DIR;
   }
