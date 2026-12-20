@@ -1106,7 +1106,7 @@ async function renderPublicTournament(token) {
 
 function beamerStandingTable(rows, showRank = false, rankKey = null, compact = false) {
   const headers = compact
-    ? "<th>Platz</th><th>Mannschaft</th><th>Anz. Spiele</th><th>Torverhältnis</th><th>Punkte</th>"
+    ? "<th>Platz</th><th>Mannschaft</th><th>Anzahl Spiele</th><th>Torverhältnis</th><th>Punkte</th>"
     : `${showRank ? "<th>#</th>" : ""}<th>Mannschaft</th><th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Pkt.</th>`;
   return `<div class="beamer-table-wrap"><table class="beamer-table"><thead><tr>${headers}</tr></thead>
     <tbody>${rows.map((row, index) => `<tr>${showRank ? `<td>${escapeHtml(rankKey ? row[rankKey] : index + 1)}</td>` : ""}
@@ -1124,7 +1124,7 @@ function beamerMatches(matches, showGroup = false, groupLabel = "Gr.") {
       : "<th>Nr.</th><th>Heim</th><th>Erg.</th><th>Gast</th><th>Pl.</th><th>Zeit</th>"}</tr></thead><tbody>
     ${matches.map((match) => `<tr><td>${match.number}</td>
       ${groupTable
-        ? `<td>${match.court}</td><td>${escapeHtml(beamerShortGroup(match.groupName || `Gruppe ${match.groupNumber}`))}</td>
+        ? `<td>${match.court}</td><td>${beamerGroupLetter(match.groupNumber)}</td>
           <td>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "–"}</td>`
         : ""}
       <td title="${escapeHtml(match.homeTeam)}">${escapeHtml(match.homeTeam)}</td>
@@ -1133,8 +1133,10 @@ function beamerMatches(matches, showGroup = false, groupLabel = "Gr.") {
         <td>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "–"}</td>`}</tr>`).join("")}</tbody></table></div>`;
 }
 
-function beamerShortGroup(name) {
-  return name.replace(/^Gruppe\s*/i, "");
+function beamerGroupLetter(groupNumber) {
+  return groupNumber >= 1 && groupNumber <= 26
+    ? String.fromCharCode(64 + groupNumber)
+    : String(groupNumber);
 }
 
 function beamerKnockoutMatch(match, roundIndex, slot) {
@@ -1235,6 +1237,18 @@ function beamerRowsPerSlide() {
   return Math.max(6, Math.floor(usableHeight / 38));
 }
 
+function beamerGroupMatchCapacity() {
+  const height = window.innerHeight;
+  const appPadding = Math.max(10, Math.min(18, window.innerWidth * .01));
+  const screenHeight = height - 2 * appPadding;
+  const headerHeight = Math.max(122, Math.min(162, height * .14));
+  const slideContentHeight = screenHeight - headerHeight - height * .0695 - 2;
+  const fontSize = Math.max(14, Math.min(window.innerWidth * .0115, height * .021, 22));
+  const tableHeaderHeight = fontSize * .68 * 1.1 + height * .002 + 1;
+  const matchRowHeight = fontSize * .82 * 1.1 + height * .002 + 1;
+  return Math.max(1, Math.floor((slideContentHeight - tableHeaderHeight) / matchRowHeight));
+}
+
 function buildBeamerSlides(tournament) {
   const slides = [];
   const rowsPerSlide = beamerRowsPerSlide();
@@ -1297,10 +1311,7 @@ function buildBeamerSlides(tournament) {
   }
   if (tournament.system === "worldCup") {
     const groupsPerSlide = 4;
-    const groupMatchCapacity = Math.max(8, Math.floor(
-      (window.innerHeight - Math.max(72, window.innerHeight * .1) - 150) /
-      Math.max(18, window.innerHeight * .024)
-    ));
+    const groupMatchCapacity = beamerGroupMatchCapacity();
     for (let offset = 0; offset < tournament.groups.length; offset += groupsPerSlide) {
       const groups = tournament.groups.slice(offset, offset + groupsPerSlide);
       const groupNumbers = new Set(groups.map((group) => group.groupNumber));
@@ -1317,7 +1328,7 @@ function buildBeamerSlides(tournament) {
           title: `Gruppenphase · Tabellen & alle Spiele${segment}`,
           content: `<div class="beamer-worldcup-groups-layout">
             <aside class="beamer-group-standings" aria-label="Gruppentabellen">
-              ${groups.map((group) => `<section><h3>Grp ${escapeHtml(beamerShortGroup(group.name))}</h3>
+              ${groups.map((group) => `<section><h3>Grp ${beamerGroupLetter(group.groupNumber)}</h3>
                 ${beamerStandingTable(group.standings, true, null, true)}</section>`).join("")}
             </aside>
             <section class="beamer-group-all-matches">

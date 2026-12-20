@@ -6110,6 +6110,12 @@ function roundRobinFixtures(teamIds: string[], venueCount: number): {
   return fixtures;
 }
 
+function worldCupGroupName(groupNumber: number): string {
+  return groupNumber >= 1 && groupNumber <= 26
+    ? `Gruppe ${String.fromCharCode(64 + groupNumber)}`
+    : `Gruppe ${groupNumber}`;
+}
+
 function createWorldCupGroupStage(
   db: Database.Database,
   tournamentId: string,
@@ -6128,7 +6134,7 @@ function createWorldCupGroupStage(
   const create = db.transaction(() => {
     groupTeams.forEach((members, groupIndex) => {
       const groupId = randomUUID();
-      const groupName = groupIndex < 26 ? `Gruppe ${String.fromCharCode(65 + groupIndex)}` : `Gruppe ${groupIndex + 1}`;
+      const groupName = worldCupGroupName(groupIndex + 1);
       insertGroup.run(groupId, tournamentId, groupIndex + 1, groupName);
       members.forEach((teamId, index) => insertTeam.run(groupId, teamId, index));
       for (const fixture of roundRobinFixtures(members, venueCount)) {
@@ -6200,7 +6206,7 @@ function loadWorldCupGroups(db: Database.Database, tournamentId: string) {
     standings.sort((left, right) => right.points - left.points ||
       right.goalDifference - left.goalDifference || right.goalsFor - left.goalsFor ||
       left.name.localeCompare(right.name, "de") || left.teamId.localeCompare(right.teamId));
-    return { ...group, standings, matches };
+    return { ...group, name: worldCupGroupName(group.groupNumber), standings, matches };
   });
 }
 

@@ -586,7 +586,7 @@ body.beamer-mode {
   display: grid;
   grid-template-rows: minmax(122px, clamp(122px, 14vh, 162px)) minmax(0, 1fr);
   gap: .6vh;
-  font-size: clamp(16px, 1.15vw, 22px);
+  font-size: clamp(14px, min(1.15vw, 2.1vh), 22px);
 }
 
 .beamer-header,
@@ -651,7 +651,7 @@ body.beamer-mode {
 .beamer-columns { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 1vw; min-height: 0; flex: 1; }
 .beamer-league-layout { grid-template-columns: minmax(0, 1.9fr) minmax(310px, .95fr); }
 .beamer-group-layout { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
-.beamer-worldcup-groups-layout { display: grid; grid-template-columns: minmax(0, .82fr) minmax(0, 1.55fr); gap: .8vw; flex: 1; min-height: 0; }
+.beamer-worldcup-groups-layout { display: grid; grid-template-columns: 38% minmax(0, 1fr); gap: .8vw; flex: 1; min-height: 0; }
 .beamer-group-standings { display: flex; flex-direction: column; justify-content: flex-start; gap: .9vh; min-height: 0; overflow: hidden; }
 .beamer-group-standings > section { min-width: 0; overflow: hidden; padding: .18vh .35vw; border: 1px solid #29415e; border-radius: 7px; background: #102640; }
 .beamer-group-standings > section { flex: 0 0 auto; }
@@ -846,6 +846,17 @@ body.beamer-mode {
   .beamer-header-tools .beamer-live-badge { display: none; }
   .beamer-qr-link span { display: none; }
   .beamer-worldcup-knockout.has-final-table { grid-template-columns: minmax(0, 1fr) minmax(210px, .32fr); }
+}
+@media (max-height: 850px) {
+  .beamer-slide { gap: .45vh; padding: .45vh .65vw; }
+  .beamer-slide-heading { min-height: 3vh; }
+  .beamer-group-standings { gap: .4vh; }
+  .beamer-group-standings > section { padding: .1vh .3vw; }
+  .beamer-group-standings .beamer-table th,
+  .beamer-group-standings .beamer-table td { padding: .04vh .25vw; line-height: 1; }
+  .beamer-match-table-groups th,
+  .beamer-match-table-groups td { padding: .04vh .25vw; line-height: 1.05; }
+  .beamer-match-table-groups td { font-size: .78em; }
 }
 @media (max-width: 1100px) {
   .beamer-meta-event { display: none; }

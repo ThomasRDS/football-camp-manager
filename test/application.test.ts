@@ -2072,6 +2072,12 @@ test("World-Cup mode completes groups, freezes selection, schedules knockout, an
   let detail = await agent.get(`/api/camps/${campId}/tournaments/${tournamentId}`).expect(200);
   assert.equal(detail.body.groups.length, 2);
   assert.equal(detail.body.groups[0].standings.length, 4);
+  db.prepare("UPDATE tournament_groups SET group_name = ? WHERE tournament_id = ? AND group_number = ?")
+    .run("Gruppe 1", tournamentId, 1);
+  db.prepare("UPDATE tournament_groups SET group_name = ? WHERE tournament_id = ? AND group_number = ?")
+    .run("Gruppe 2", tournamentId, 2);
+  detail = await agent.get(`/api/camps/${campId}/tournaments/${tournamentId}`).expect(200);
+  assert.deepEqual(detail.body.groups.map((group: { name: string }) => group.name), ["Gruppe A", "Gruppe B"]);
   for (const group of detail.body.groups) {
     for (const team of group.standings) {
       const teamMatches = detail.body.matches.filter((match: {
