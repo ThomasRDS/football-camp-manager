@@ -226,6 +226,11 @@ export function initializeDatabase(db: Database.Database): void {
       show_player_names INTEGER NOT NULL DEFAULT 0 CHECK (show_player_names IN (0, 1)),
       organizer_name TEXT NOT NULL DEFAULT '',
       logo_file_id TEXT,
+      beamer_layout_mode TEXT NOT NULL DEFAULT 'compact' CHECK (beamer_layout_mode IN ('compact', 'enlarged', 'grid')),
+      beamer_ad_enabled INTEGER NOT NULL DEFAULT 0 CHECK (beamer_ad_enabled IN (0, 1)),
+      beamer_ad_duration_seconds INTEGER NOT NULL DEFAULT 15 CHECK (beamer_ad_duration_seconds BETWEEN 5 AND 120),
+      beamer_ad_file_id TEXT,
+      beamer_ad_mime_type TEXT NOT NULL DEFAULT '' CHECK (beamer_ad_mime_type IN ('', 'image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm')),
       match_duration_minutes INTEGER NOT NULL DEFAULT 15 CHECK (match_duration_minutes BETWEEN 1 AND 300),
       break_minutes INTEGER NOT NULL DEFAULT 5 CHECK (break_minutes BETWEEN 0 AND 240),
       start_date TEXT NOT NULL DEFAULT '2000-01-01',
@@ -403,6 +408,7 @@ export function initializeDatabase(db: Database.Database): void {
   migrateTournamentSystemConstraint(db);
   migrateTournamentSettings(db);
   migrateTournamentOwnership(db);
+  migrateTournamentBeamerSettings(db);
   migrateTournamentMatchSchema(db);
   migrateTournamentBracketColumns(db);
   db.exec(`CREATE INDEX IF NOT EXISTS tournament_matches_bracket_idx
@@ -458,6 +464,11 @@ function migrateTournamentOwnership(db: Database.Database): void {
           show_player_names INTEGER NOT NULL DEFAULT 0 CHECK (show_player_names IN (0, 1)),
           organizer_name TEXT NOT NULL DEFAULT '',
           logo_file_id TEXT,
+          beamer_layout_mode TEXT NOT NULL DEFAULT 'compact' CHECK (beamer_layout_mode IN ('compact', 'enlarged', 'grid')),
+          beamer_ad_enabled INTEGER NOT NULL DEFAULT 0 CHECK (beamer_ad_enabled IN (0, 1)),
+          beamer_ad_duration_seconds INTEGER NOT NULL DEFAULT 15 CHECK (beamer_ad_duration_seconds BETWEEN 5 AND 120),
+          beamer_ad_file_id TEXT,
+          beamer_ad_mime_type TEXT NOT NULL DEFAULT '' CHECK (beamer_ad_mime_type IN ('', 'image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm')),
           match_duration_minutes INTEGER NOT NULL DEFAULT 15 CHECK (match_duration_minutes BETWEEN 1 AND 300),
           break_minutes INTEGER NOT NULL DEFAULT 5 CHECK (break_minutes BETWEEN 0 AND 240),
           start_date TEXT NOT NULL DEFAULT '2000-01-01',
@@ -468,7 +479,8 @@ function migrateTournamentOwnership(db: Database.Database): void {
         INSERT INTO tournaments_new
           (id, camp_id, name, system, team_count, team_size, venue_count, event_location, is_public, public_token,
            group_size, qualifiers_per_group, third_place_match, knockout_started, plan_confirmed,
-           show_player_names, organizer_name, logo_file_id, match_duration_minutes,
+           show_player_names, organizer_name, logo_file_id, beamer_layout_mode, beamer_ad_enabled,
+           beamer_ad_duration_seconds, beamer_ad_file_id, beamer_ad_mime_type, match_duration_minutes,
            break_minutes, start_date, start_time, created_at, updated_at)
         SELECT id, camp_id, name, system, team_count, team_size, venue_count,
           ${names.has("event_location") ? "event_location" : "''"},
@@ -479,6 +491,11 @@ function migrateTournamentOwnership(db: Database.Database): void {
           ${names.has("show_player_names") ? "show_player_names" : "0"},
           ${names.has("organizer_name") ? "organizer_name" : "''"},
           ${names.has("logo_file_id") ? "logo_file_id" : "NULL"},
+          ${names.has("beamer_layout_mode") ? "beamer_layout_mode" : "'compact'"},
+          ${names.has("beamer_ad_enabled") ? "beamer_ad_enabled" : "0"},
+          ${names.has("beamer_ad_duration_seconds") ? "beamer_ad_duration_seconds" : "15"},
+          ${names.has("beamer_ad_file_id") ? "beamer_ad_file_id" : "NULL"},
+          ${names.has("beamer_ad_mime_type") ? "beamer_ad_mime_type" : "''"},
           match_duration_minutes,
           break_minutes, start_date, start_time, created_at, updated_at
         FROM tournaments;
@@ -906,6 +923,20 @@ function migrateTournamentSettings(db: Database.Database): void {
             AND NOT EXISTS (SELECT 1 FROM tournament_matches WHERE tournament_matches.tournament_id = tournaments.id)`);
       }
     }
+  }
+}
+
+function migrateTournamentBeamerSettings(db: Database.Database): void {
+  const columns = new Set((db.pragma("table_info(tournaments)") as { name: string }[]).map((column) => column.name));
+  const additions: [string, string][] = [
+    ["beamer_layout_mode", "TEXT NOT NULL DEFAULT 'compact' CHECK (beamer_layout_mode IN ('compact', 'enlarged', 'grid'))"],
+    ["beamer_ad_enabled", "INTEGER NOT NULL DEFAULT 0 CHECK (beamer_ad_enabled IN (0, 1))"],
+    ["beamer_ad_duration_seconds", "INTEGER NOT NULL DEFAULT 15 CHECK (beamer_ad_duration_seconds BETWEEN 5 AND 120)"],
+    ["beamer_ad_file_id", "TEXT"],
+    ["beamer_ad_mime_type", "TEXT NOT NULL DEFAULT '' CHECK (beamer_ad_mime_type IN ('', 'image/jpeg', 'image/png', 'image/webp', 'video/mp4', 'video/webm'))"]
+  ];
+  for (const [name, definition] of additions) {
+    if (!columns.has(name)) db.exec(`ALTER TABLE tournaments ADD COLUMN ${name} ${definition}`);
   }
 }
 

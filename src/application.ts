@@ -12,7 +12,7 @@ import PDFDocument from "pdfkit";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
-import { LocalFileStore } from "./local-file-store";
+import { InvalidStoredFileError, LocalFileStore } from "./local-file-store";
 import { ageOn, snakeDraft, type GroupMode } from "./groups";
 import type { RegistrationEmail, RegistrationMailer } from "./registration-mailer";
 import { formatGermanDate, germanCalendarDate } from "./date-format";
@@ -153,7 +153,10 @@ const standaloneTournamentInput = tournamentInput.extend({
 const tournamentDisplaySettingsInput = z.object({
   isPublic: z.boolean(),
   showPlayerNames: z.boolean(),
-  organizerName: z.string().trim().max(120)
+  organizerName: z.string().trim().max(120),
+  beamerLayoutMode: z.enum(["compact", "enlarged", "grid"]).optional(),
+  beamerAdEnabled: z.boolean().optional(),
+  beamerAdDurationSeconds: z.number().int().min(5).max(120).optional()
 });
 const tournamentPlayerInput = z.object({
   firstName: z.string().trim().min(1).max(80),
@@ -485,6 +488,17 @@ export function createApplication(options: AppOptions): express.Express {
       callback(null, true);
     }
   }).single("logo");
+  const beamerAdUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 30 * 1024 * 1024, files: 1 },
+    fileFilter: (_request, file, callback) => {
+      if (!["image/jpeg", "image/png", "image/webp", "video/mp4", "video/webm"].includes(file.mimetype)) {
+        callback(new Error("Erlaubt sind JPEG-, PNG-, WebP-, MP4- und WebM-Dateien."));
+        return;
+      }
+      callback(null, true);
+    }
+  }).single("ad");
   const campFlyerUpload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 12 * 1024 * 1024, files: 1 },
@@ -1217,6 +1231,17 @@ export function createApplication(options: AppOptions): express.Express {
     await sendLogo(logoFileId, fileStore, response);
   }));
 
+  app.get("/api/public/tournaments/:token/beamer-ad", asyncRoute(async (request, response) => {
+    const tournament = db.prepare(`SELECT beamer_ad_file_id AS fileId, beamer_ad_mime_type AS mimeType
+      FROM tournaments WHERE public_token = ? AND is_public = 1 AND beamer_ad_enabled = 1`)
+      .get(routeId(request, "token")) as { fileId: string | null; mimeType: string } | undefined;
+    if (!tournament?.fileId) {
+      response.status(404).json({ error: "Für dieses Turnier ist kein aktives Werbemedium hinterlegt." });
+      return;
+    }
+    await sendBeamerAd(tournament.fileId, tournament.mimeType, fileStore, response);
+  }));
+
   app.get("/api/public/registration-camps", (_request, response) => {
     const available = Boolean(registrationMailer);
     const today = germanCalendarDate();
@@ -1451,8 +1476,12 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     const tournamentId = routeId(request, "id");
-    const tournament = db.prepare("SELECT public_token AS publicToken FROM tournaments WHERE id = ? AND camp_id IS NULL")
-      .get(tournamentId) as { publicToken: string | null } | undefined;
+    const tournament = db.prepare(`SELECT public_token AS publicToken, beamer_layout_mode AS beamerLayoutMode,
+      beamer_ad_enabled AS beamerAdEnabled, beamer_ad_duration_seconds AS beamerAdDurationSeconds
+      FROM tournaments WHERE id = ? AND camp_id IS NULL`).get(tournamentId) as {
+        publicToken: string | null; beamerLayoutMode: "compact" | "enlarged" | "grid";
+        beamerAdEnabled: number; beamerAdDurationSeconds: number;
+      } | undefined;
     if (!tournament) {
       response.status(404).json({ error: "Eigenständiges Turnier nicht gefunden." });
       return;
@@ -1460,11 +1489,17 @@ export function createApplication(options: AppOptions): express.Express {
     const publicToken = parsed.data.isPublic
       ? tournament.publicToken ?? randomBytes(32).toString("base64url")
       : null;
-    db.prepare(`UPDATE tournaments SET organizer_name = ?, show_player_names = ?, is_public = ?,
-      public_token = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+    const beamerLayoutMode = parsed.data.beamerLayoutMode ?? tournament.beamerLayoutMode;
+    const beamerAdEnabled = parsed.data.beamerAdEnabled ?? Boolean(tournament.beamerAdEnabled);
+    const beamerAdDurationSeconds = parsed.data.beamerAdDurationSeconds ?? tournament.beamerAdDurationSeconds;
+    db.prepare(`UPDATE tournaments SET organizer_name = ?, show_player_names = ?, is_public = ?, public_token = ?,
+      beamer_layout_mode = ?, beamer_ad_enabled = ?, beamer_ad_duration_seconds = ?,
+      updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
       .run(parsed.data.organizerName, Number(parsed.data.showPlayerNames), Number(parsed.data.isPublic),
-        publicToken, tournamentId);
-    response.set("Cache-Control", "no-store").json({ isPublic: parsed.data.isPublic });
+        publicToken, beamerLayoutMode, Number(beamerAdEnabled), beamerAdDurationSeconds, tournamentId);
+    response.set("Cache-Control", "no-store").json({
+      isPublic: parsed.data.isPublic, beamerLayoutMode, beamerAdEnabled, beamerAdDurationSeconds
+    });
   });
 
   app.post("/api/tournaments/:id/logo", requireAuth, requireCsrf, (request, response, next) => {
@@ -1492,6 +1527,50 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     await sendLogo(row.logoFileId, fileStore, response);
+  }));
+
+  app.post("/api/tournaments/:id/beamer-ad", requireAuth, requireCsrf, (request, response, next) => {
+    beamerAdUpload(request, response, (error) => error ? next(error) : next());
+  }, asyncRoute(async (request, response) => {
+    const tournamentId = routeId(request, "id");
+    if (!db.prepare("SELECT 1 FROM tournaments WHERE id = ? AND camp_id IS NULL").get(tournamentId)) {
+      response.status(404).json({ error: "Eigenständiges Turnier nicht gefunden." });
+      return;
+    }
+    if (!request.file) {
+      response.status(400).json({ error: "Bitte ein Werbemedium auswählen." });
+      return;
+    }
+    try {
+      await saveTournamentBeamerAd(db, fileStore, tournamentId, request.file.buffer, request.file.mimetype);
+    } catch (error) {
+      if (error instanceof InvalidStoredFileError) {
+        response.status(400).json({ error: error.message });
+        return;
+      }
+      throw error;
+    }
+    response.json({ uploaded: true });
+  }));
+
+  app.delete("/api/tournaments/:id/beamer-ad", requireAuth, requireCsrf, asyncRoute(async (request, response) => {
+    const deleted = await deleteTournamentBeamerAd(db, fileStore, routeId(request, "id"), null);
+    if (!deleted) {
+      response.status(404).json({ error: "Eigenständiges Turnier nicht gefunden." });
+      return;
+    }
+    response.status(204).end();
+  }));
+
+  app.get("/api/tournaments/:id/beamer-ad", requireAuth, asyncRoute(async (request, response) => {
+    const row = db.prepare(`SELECT beamer_ad_file_id AS fileId, beamer_ad_mime_type AS mimeType
+      FROM tournaments WHERE id = ? AND camp_id IS NULL`).get(routeId(request, "id")) as
+      { fileId: string | null; mimeType: string } | undefined;
+    if (!row?.fileId) {
+      response.status(404).json({ error: "Für dieses Turnier ist kein Werbemedium hinterlegt." });
+      return;
+    }
+    await sendBeamerAd(row.fileId, row.mimeType, fileStore, response);
   }));
 
   app.put("/api/tournaments/:id/visibility", requireAuth, requireCsrf, (request, response) => {
@@ -3711,8 +3790,12 @@ export function createApplication(options: AppOptions): express.Express {
     }
     const tournamentId = routeId(request, "id");
     const campId = routeId(request, "campId");
-    const tournament = db.prepare("SELECT public_token AS publicToken FROM tournaments WHERE id = ? AND camp_id = ?")
-      .get(tournamentId, campId) as { publicToken: string | null } | undefined;
+    const tournament = db.prepare(`SELECT public_token AS publicToken, beamer_layout_mode AS beamerLayoutMode,
+      beamer_ad_enabled AS beamerAdEnabled, beamer_ad_duration_seconds AS beamerAdDurationSeconds
+      FROM tournaments WHERE id = ? AND camp_id = ?`).get(tournamentId, campId) as {
+        publicToken: string | null; beamerLayoutMode: "compact" | "enlarged" | "grid";
+        beamerAdEnabled: number; beamerAdDurationSeconds: number;
+      } | undefined;
     if (!tournament) {
       response.status(404).json({ error: "Turnier nicht gefunden." });
       return;
@@ -3720,11 +3803,17 @@ export function createApplication(options: AppOptions): express.Express {
     const publicToken = parsed.data.isPublic
       ? tournament.publicToken ?? randomBytes(32).toString("base64url")
       : null;
-    db.prepare(`UPDATE tournaments SET organizer_name = ?, show_player_names = ?, is_public = ?,
-      public_token = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND camp_id = ?`)
+    const beamerLayoutMode = parsed.data.beamerLayoutMode ?? tournament.beamerLayoutMode;
+    const beamerAdEnabled = parsed.data.beamerAdEnabled ?? Boolean(tournament.beamerAdEnabled);
+    const beamerAdDurationSeconds = parsed.data.beamerAdDurationSeconds ?? tournament.beamerAdDurationSeconds;
+    db.prepare(`UPDATE tournaments SET organizer_name = ?, show_player_names = ?, is_public = ?, public_token = ?,
+      beamer_layout_mode = ?, beamer_ad_enabled = ?, beamer_ad_duration_seconds = ?,
+      updated_at = CURRENT_TIMESTAMP WHERE id = ? AND camp_id = ?`)
       .run(parsed.data.organizerName, Number(parsed.data.showPlayerNames), Number(parsed.data.isPublic),
-        publicToken, tournamentId, campId);
-    response.set("Cache-Control", "no-store").json({ isPublic: parsed.data.isPublic });
+        publicToken, beamerLayoutMode, Number(beamerAdEnabled), beamerAdDurationSeconds, tournamentId, campId);
+    response.set("Cache-Control", "no-store").json({
+      isPublic: parsed.data.isPublic, beamerLayoutMode, beamerAdEnabled, beamerAdDurationSeconds
+    });
   });
 
   app.post("/api/camps/:campId/tournaments/:id/logo", requireAuth, requireCsrf, (request, response, next) => {
@@ -3755,6 +3844,51 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     await sendLogo(logoFileId, fileStore, response);
+  }));
+
+  app.post("/api/camps/:campId/tournaments/:id/beamer-ad", requireAuth, requireCsrf, (request, response, next) => {
+    beamerAdUpload(request, response, (error) => error ? next(error) : next());
+  }, asyncRoute(async (request, response) => {
+    const tournamentId = routeId(request, "id");
+    const campId = routeId(request, "campId");
+    if (!db.prepare("SELECT 1 FROM tournaments WHERE id = ? AND camp_id = ?").get(tournamentId, campId)) {
+      response.status(404).json({ error: "Turnier nicht gefunden." });
+      return;
+    }
+    if (!request.file) {
+      response.status(400).json({ error: "Bitte ein Werbemedium auswählen." });
+      return;
+    }
+    try {
+      await saveTournamentBeamerAd(db, fileStore, tournamentId, request.file.buffer, request.file.mimetype);
+    } catch (error) {
+      if (error instanceof InvalidStoredFileError) {
+        response.status(400).json({ error: error.message });
+        return;
+      }
+      throw error;
+    }
+    response.json({ uploaded: true });
+  }));
+
+  app.delete("/api/camps/:campId/tournaments/:id/beamer-ad", requireAuth, requireCsrf, asyncRoute(async (request, response) => {
+    const deleted = await deleteTournamentBeamerAd(db, fileStore, routeId(request, "id"), routeId(request, "campId"));
+    if (!deleted) {
+      response.status(404).json({ error: "Turnier nicht gefunden." });
+      return;
+    }
+    response.status(204).end();
+  }));
+
+  app.get("/api/camps/:campId/tournaments/:id/beamer-ad", requireAuth, asyncRoute(async (request, response) => {
+    const row = db.prepare(`SELECT beamer_ad_file_id AS fileId, beamer_ad_mime_type AS mimeType
+      FROM tournaments WHERE id = ? AND camp_id = ?`).get(routeId(request, "id"), routeId(request, "campId")) as
+      { fileId: string | null; mimeType: string } | undefined;
+    if (!row?.fileId) {
+      response.status(404).json({ error: "Für dieses Turnier ist kein Werbemedium hinterlegt." });
+      return;
+    }
+    await sendBeamerAd(row.fileId, row.mimeType, fileStore, response);
   }));
 
   app.put("/api/camps/:campId/tournaments/:id/schedule", requireAuth, requireCsrf, (request, response) => {
@@ -6646,6 +6780,9 @@ function loadTournament(db: Database.Database, tournamentId: string) {
     group_size AS groupSize, qualifiers_per_group AS qualifiersPerGroup,
     third_place_match AS thirdPlaceMatch, knockout_started AS knockoutStarted, plan_confirmed AS planConfirmed,
     show_player_names AS showPlayerNames, organizer_name AS organizerName, logo_file_id AS logoFileId,
+    beamer_layout_mode AS beamerLayoutMode, beamer_ad_enabled AS beamerAdEnabled,
+    beamer_ad_duration_seconds AS beamerAdDurationSeconds, beamer_ad_file_id AS beamerAdFileId,
+    beamer_ad_mime_type AS beamerAdMimeType,
     match_duration_minutes AS matchDurationMinutes, break_minutes AS breakMinutes,
     start_date AS startDate, start_time AS startTime
     FROM tournaments WHERE id = ?`).get(tournamentId) as {
@@ -6653,6 +6790,8 @@ function loadTournament(db: Database.Database, tournamentId: string) {
       teamCount: number; teamSize: number; venueCount: number; location: string; isPublic: number; groupSize: number;
       qualifiersPerGroup: number; thirdPlaceMatch: number; knockoutStarted: number; planConfirmed: number;
       showPlayerNames: number; organizerName: string; logoFileId: string | null;
+      beamerLayoutMode: "compact" | "enlarged" | "grid"; beamerAdEnabled: number;
+      beamerAdDurationSeconds: number; beamerAdFileId: string | null; beamerAdMimeType: string;
       matchDurationMinutes: number; breakMinutes: number; startDate: string; startTime: string;
     } | undefined;
   if (!tournament) return null;
@@ -6715,11 +6854,13 @@ function loadTournament(db: Database.Database, tournamentId: string) {
       homeTeamId: string; homeTeam: string; awayTeamId: string; awayTeam: string;
       homeScore: number | null; awayScore: number | null; court: number; scheduledAt: string | null;
     }[];
-  const byes = db.prepare(`SELECT b.bracket, b.round_number AS round, t.id AS teamId, t.name
+  const byes = db.prepare(`SELECT b.bracket, b.round_number AS round, b.slot_order AS slotOrder, t.id AS teamId, t.name
     FROM tournament_byes b JOIN tournament_teams t ON t.id = b.team_id
     WHERE b.tournament_id = ? ORDER BY CASE b.bracket WHEN 'winners' THEN 0 ELSE 1 END,
       b.round_number, b.slot_order`)
-    .all(tournamentId) as { bracket: Exclude<EliminationBracket, "final">; round: number; teamId: string; name: string }[];
+    .all(tournamentId) as {
+      bracket: Exclude<EliminationBracket, "final">; round: number; slotOrder: number; teamId: string; name: string;
+    }[];
   const groups = tournament.system === "worldCup" ? loadWorldCupGroups(db, tournamentId) : [];
   const standings = teams.map((team) => ({
     teamId: team.id, name: team.name, played: 0, wins: 0, draws: 0, losses: 0,
@@ -6827,6 +6968,15 @@ function loadTournament(db: Database.Database, tournamentId: string) {
     thirdPlaceMatch: Boolean(tournament.thirdPlaceMatch),
     isPublic: Boolean(tournament.isPublic),
     showPlayerNames: Boolean(tournament.showPlayerNames),
+    beamerLayoutMode: tournament.beamerLayoutMode,
+    beamerAdEnabled: Boolean(tournament.beamerAdEnabled),
+    beamerAdDurationSeconds: tournament.beamerAdDurationSeconds,
+    beamerAdMimeType: tournament.beamerAdMimeType,
+    beamerAdUrl: tournament.beamerAdFileId
+      ? tournament.campId
+        ? `/api/camps/${encodeURIComponent(tournament.campId)}/tournaments/${encodeURIComponent(tournament.id)}/beamer-ad`
+        : `/api/tournaments/${encodeURIComponent(tournament.id)}/beamer-ad`
+      : null,
     knockoutStarted: Boolean(tournament.knockoutStarted),
     planConfirmed: Boolean(tournament.planConfirmed),
     teams: teamsWithRecords, matches, byes, standings, groups, knockoutTeamIds, winner,
@@ -6842,6 +6992,22 @@ function publicTournamentDto(tournament: TournamentData) {
     organizerName: tournament.organizerName || tournament.campTitle || "",
     logoUrl: tournament.logoUrl,
     showPlayerNames: tournament.showPlayerNames,
+    isPublic: tournament.isPublic,
+    beamerLayoutMode: tournament.beamerLayoutMode,
+    beamerAdEnabled: tournament.beamerAdEnabled,
+    beamerAdDurationSeconds: tournament.beamerAdDurationSeconds,
+    beamerAdMimeType: tournament.beamerAdMimeType,
+    beamerAdUrl: tournament.beamerAdEnabled && tournament.beamerAdFileId
+      ? tournament.isPublic
+        ? `/api/public/tournaments/${encodeURIComponent(tournament.publicToken ?? "")}/beamer-ad`
+        : tournament.campId
+          ? `/api/camps/${encodeURIComponent(tournament.campId)}/tournaments/${encodeURIComponent(tournament.id)}/beamer-ad`
+          : `/api/tournaments/${encodeURIComponent(tournament.id)}/beamer-ad`
+      : null,
+    qualifiersPerGroup: tournament.qualifiersPerGroup,
+    teamCount: tournament.teamCount,
+    knockoutTeamCount: tournament.system === "worldCup" ? tournament.knockoutTeamIds.length : tournament.teamCount,
+    thirdPlaceMatch: tournament.thirdPlaceMatch,
     publicToken: tournament.isPublic ? tournament.publicToken : null,
     system: tournament.system,
     startDate: tournament.startDate,
@@ -6872,6 +7038,7 @@ function publicTournamentDto(tournament: TournamentData) {
     byes: tournament.byes.map((bye) => ({
       bracket: bye.bracket,
       round: bye.round,
+      slotOrder: bye.slotOrder,
       name: bye.name
     })),
     groups: tournament.groups.map((group) => ({
@@ -7384,6 +7551,24 @@ async function sendLogo(fileId: string, store: LocalFileStore, response: Respons
   }
 }
 
+async function sendBeamerAd(fileId: string, mimeType: string, store: LocalFileStore, response: Response): Promise<void> {
+  try {
+    const buffer = await store.read(fileId);
+    response.set({
+      "Content-Type": mimeType,
+      "Content-Disposition": "inline",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff"
+    }).send(buffer);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      response.status(404).json({ error: "Das Werbemedium wurde nicht gefunden." });
+      return;
+    }
+    throw error;
+  }
+}
+
 async function saveTournamentLogo(
   db: Database.Database, store: LocalFileStore, tournamentId: string, buffer: Buffer, mimeType: string
 ): Promise<void> {
@@ -7396,6 +7581,44 @@ async function saveTournamentLogo(
   if (existing.logoFileId && existing.logoFileId !== fileId) {
     await store.remove(existing.logoFileId);
   }
+}
+
+async function saveTournamentBeamerAd(
+  db: Database.Database, store: LocalFileStore, tournamentId: string, buffer: Buffer, mimeType: string
+): Promise<void> {
+  const existing = db.prepare("SELECT beamer_ad_file_id AS fileId FROM tournaments WHERE id = ?")
+    .get(tournamentId) as { fileId: string | null } | undefined;
+  if (!existing) throw new Error("Turnier nicht gefunden.");
+  const fileId = await store.saveBeamerAd(buffer, mimeType);
+  try {
+    const updated = db.prepare(`UPDATE tournaments SET beamer_ad_file_id = ?, beamer_ad_mime_type = ?,
+      updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(fileId, mimeType, tournamentId);
+    if (!updated.changes) throw new Error("Turnier nicht gefunden.");
+  } catch (error) {
+    await store.remove(fileId);
+    throw error;
+  }
+  if (existing.fileId && existing.fileId !== fileId) await store.remove(existing.fileId);
+}
+
+async function deleteTournamentBeamerAd(
+  db: Database.Database, store: LocalFileStore, tournamentId: string, campId: string | null
+): Promise<boolean> {
+  const tournament = campId === null
+    ? db.prepare(`SELECT beamer_ad_file_id AS fileId FROM tournaments WHERE id = ? AND camp_id IS NULL`)
+      .get(tournamentId) as { fileId: string | null } | undefined
+    : db.prepare(`SELECT beamer_ad_file_id AS fileId FROM tournaments WHERE id = ? AND camp_id = ?`)
+      .get(tournamentId, campId) as { fileId: string | null } | undefined;
+  if (!tournament) return false;
+  if (campId === null) {
+    db.prepare(`UPDATE tournaments SET beamer_ad_file_id = NULL, beamer_ad_mime_type = '',
+      beamer_ad_enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND camp_id IS NULL`).run(tournamentId);
+  } else {
+    db.prepare(`UPDATE tournaments SET beamer_ad_file_id = NULL, beamer_ad_mime_type = '',
+      beamer_ad_enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND camp_id = ?`).run(tournamentId, campId);
+  }
+  if (tournament.fileId) await store.remove(tournament.fileId);
+  return true;
 }
 
 export async function prepareLocalStorage(root: string): Promise<void> {

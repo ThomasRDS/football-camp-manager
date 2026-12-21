@@ -1104,12 +1104,12 @@ async function renderPublicTournament(token) {
   document.querySelector("#public-phase-filter")?.addEventListener("change", updateMatches);
 }
 
-function beamerStandingTable(rows, showRank = false, rankKey = null, compact = false) {
+function beamerStandingTable(rows, showRank = false, rankKey = null, compact = false, qualifiedCount = 0) {
   const headers = compact
-    ? "<th>Platz</th><th>Mannschaft</th><th>Anzahl Spiele</th><th>Torverhältnis</th><th>Punkte</th>"
+    ? "<th>Pl.</th><th>Team</th><th>Sp.</th><th>Tore</th><th>Pkt.</th>"
     : `${showRank ? "<th>#</th>" : ""}<th>Mannschaft</th><th>Sp</th><th>S</th><th>U</th><th>N</th><th>Tore</th><th>Diff.</th><th>Pkt.</th>`;
   return `<div class="beamer-table-wrap"><table class="beamer-table"><thead><tr>${headers}</tr></thead>
-    <tbody>${rows.map((row, index) => `<tr>${showRank ? `<td>${escapeHtml(rankKey ? row[rankKey] : index + 1)}</td>` : ""}
+    <tbody>${rows.map((row, index) => `<tr${index < qualifiedCount ? ' class="beamer-qualified"' : ""}>${showRank || compact ? `<td>${escapeHtml(rankKey ? row[rankKey] : index + 1)}</td>` : ""}
       <td>${escapeHtml(row.name)}</td><td>${row.played}</td>${compact
         ? `<td>${row.goalsFor}:${row.goalsAgainst}</td><td>${row.points}</td>`
         : `<td>${row.wins}</td><td>${row.draws}</td><td>${row.losses}</td><td>${row.goalsFor}:${row.goalsAgainst}</td>
@@ -1139,27 +1139,78 @@ function beamerGroupLetter(groupNumber) {
     : String(groupNumber);
 }
 
+function beamerAdvancedSettingsMarkup(tournament, prefix) {
+  const selectedMode = tournament.beamerLayoutMode ?? "compact";
+  const preview = tournament.beamerAdUrl
+    ? tournament.beamerAdMimeType?.startsWith("video/")
+      ? `<video class="beamer-ad-preview" src="${escapeHtml(tournament.beamerAdUrl)}" controls muted playsinline></video>`
+      : `<img class="beamer-ad-preview" src="${escapeHtml(tournament.beamerAdUrl)}" alt="Aktuelles Werbemedium">`
+    : `<p class="muted">Noch kein Werbemedium hinterlegt.</p>`;
+  return `<details class="beamer-advanced-settings">
+    <summary>Erweiterte Beamer-Einstellungen (Layout & Werbung)</summary>
+    <div class="form-grid">
+      <div class="field"><label for="${prefix}-beamer-layout">Layout für Gruppen- und Ligaphasen</label>
+        <select id="${prefix}-beamer-layout" name="beamerLayoutMode">
+          <option value="compact" ${selectedMode === "compact" ? "selected" : ""}>Kompakt – Alles auf einer Seite</option>
+          <option value="enlarged" ${selectedMode === "enlarged" ? "selected" : ""}>Vergrößert – 2 Tabellen pro Slide</option>
+          <option value="grid" ${selectedMode === "grid" ? "selected" : ""}>Raster – Tabellen-Matrix & separate Spiel-Slides</option>
+        </select>
+      </div>
+      <label class="check-field"><input name="beamerAdEnabled" type="checkbox" ${tournament.beamerAdEnabled ? "checked" : ""}>
+        Werbe-Slide aktivieren</label>
+      <div class="field"><label for="${prefix}-beamer-ad-duration">Anzeigedauer (Sekunden)</label>
+        <input id="${prefix}-beamer-ad-duration" name="beamerAdDurationSeconds" type="number" min="5" max="120"
+          value="${tournament.beamerAdDurationSeconds ?? 15}" required></div>
+      <div class="field"><label for="${prefix}-beamer-ad-file">Werbemedium (Bild oder Video, max. 30 MB)</label>
+        <input id="${prefix}-beamer-ad-file" name="beamerAdFile" type="file"
+          accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"></div>
+      <div class="beamer-ad-preview-wrap">${preview}
+        ${tournament.beamerAdUrl ? `<button class="button danger" id="${prefix}-remove-beamer-ad" type="button">Werbung entfernen</button>` : ""}
+      </div>
+    </div>
+  </details>`;
+}
+
+function wireBeamerAdRemove(buttonId, endpoint, rerender) {
+  document.querySelector(`#${buttonId}`)?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await api(endpoint, { method: "DELETE" });
+      showNotice("Werbemedium entfernt.");
+      await rerender();
+    } catch (error) {
+      button.disabled = false;
+      showNotice(error.message, true);
+    }
+  });
+}
+
 function beamerKnockoutMatch(match, roundIndex, slot) {
   const score = match.homeScore === null ? "–" : `${match.homeScore} : ${match.awayScore}`;
-  return `<article class="beamer-bracket-match" data-round="${roundIndex}" data-slot="${slot}"
+  const detail = match.isBye ? "Freilos · direkt weiter" : match.isPlaceholder ? "Team folgt"
+    : `Sp. ${match.number} · Pl. ${match.court}${match.scheduledAt ? ` · ${escapeHtml(match.scheduledAt.slice(11, 16))}` : ""}`;
+  return `<article class="beamer-bracket-match${match.isBye ? " beamer-bracket-bye" : ""}${match.isPlaceholder ? " beamer-bracket-placeholder" : ""}" data-round="${roundIndex}" data-slot="${slot}"
       aria-label="${escapeHtml(match.homeTeam)} ${escapeHtml(score)} ${escapeHtml(match.awayTeam)}">
     <div><span title="${escapeHtml(match.homeTeam)}">${escapeHtml(match.homeTeam)}</span><strong>${match.homeScore ?? "–"}</strong></div>
     <div><span title="${escapeHtml(match.awayTeam)}">${escapeHtml(match.awayTeam)}</span><strong>${match.awayScore ?? "–"}</strong></div>
-    <small>Sp. ${match.number} · Pl. ${match.court}${match.scheduledAt ? ` · ${escapeHtml(match.scheduledAt.slice(11, 16))}` : ""}</small>
+    <small>${detail}</small>
   </article>`;
 }
 
 function beamerKnockoutBracket(blocks) {
-  const winnerBlocks = blocks.filter((block) => block.bracket === "winners");
-  const otherBlocks = blocks.filter((block) => block.bracket !== "winners");
-  const rounds = winnerBlocks.map((block, roundIndex) => `<section class="beamer-bracket-round">
+  const primaryBracket = blocks.some((block) => block.bracket === "winners") ? "winners"
+    : blocks.some((block) => block.bracket === "losers") ? "losers" : null;
+  const primaryBlocks = blocks.filter((block) => block.bracket === primaryBracket);
+  const otherBlocks = blocks.filter((block) => block.bracket !== primaryBracket);
+  const rounds = primaryBlocks.map((block, roundIndex) => `<section class="beamer-bracket-round">
     <h3>${escapeHtml(block.title.replace(/^K\.-o\.-Phase\s*·\s*/i, ""))}</h3>
-    <div>${block.matches.map((match, slot) => beamerKnockoutMatch(match, roundIndex, slot)).join("")}${beamerByes(block.byes)}</div>
+    <div>${block.matches.map((match, slot) => beamerKnockoutMatch(match, roundIndex, slot)).join("")}</div>
   </section>`).join("");
   const extras = otherBlocks.map((block) => `<section class="beamer-bracket-extra">
-    <h3>${escapeHtml(block.title)}</h3>${block.matches.map((match, slot) => beamerKnockoutMatch(match, -1, slot)).join("")}${beamerByes(block.byes)}
+    <h3>${escapeHtml(block.title)}</h3>${block.matches.map((match, slot) => beamerKnockoutMatch(match, -1, slot)).join("")}
   </section>`).join("");
-  return `<div class="beamer-bracket-rounds" style="--beamer-round-count:${Math.max(1, winnerBlocks.length)}">
+  return `<div class="beamer-bracket-rounds" style="--beamer-round-count:${Math.max(1, primaryBlocks.length)}">
     <svg class="beamer-bracket-connectors" aria-hidden="true"></svg>${rounds}</div>${extras}`;
 }
 
@@ -1203,9 +1254,10 @@ function beamerFinalStandingTable(rows) {
   </tbody></table></div>`;
 }
 
-function beamerRoundRobinMatchCards(matches) {
-  const density = matches.length > 4 ? "dense" : matches.length > 2 ? "medium" : "spacious";
-  return `<div class="beamer-match-cards beamer-match-cards-${density}">${matches.map((match) => `
+function beamerRoundRobinMatchCards(matches, columns = null) {
+  const density = matches.length > 6 ? "dense" : matches.length > 2 ? "medium" : "spacious";
+  const columnClass = columns ? ` beamer-match-cards-columns-${columns}` : "";
+  return `<div class="beamer-match-cards beamer-match-cards-${density}${columnClass}">${matches.map((match) => `
     <article class="beamer-match-card">
       <header class="beamer-match-card-header">
         <span class="beamer-match-number">Spiel ${match.number}</span>
@@ -1249,6 +1301,101 @@ function beamerGroupMatchCapacity() {
   return Math.max(1, Math.floor((slideContentHeight - tableHeaderHeight) / matchRowHeight));
 }
 
+function beamerGroupCardCapacity() {
+  const columns = window.innerWidth >= 1500 ? 3 : 2;
+  const appPadding = Math.max(10, Math.min(18, window.innerWidth * .01));
+  const headerHeight = Math.max(122, Math.min(162, window.innerHeight * .14));
+  const contentHeight = window.innerHeight - headerHeight - 2 * appPadding - 58;
+  const cardHeight = Math.max(82, Math.min(114, window.innerHeight * .105));
+  return { columns, capacity: columns * Math.max(1, Math.floor(contentHeight / cardHeight)) };
+}
+
+function beamerCompleteBracketBlocks(matches, byes, tournament) {
+  const bracketTeamCount = tournament.system === "worldCup"
+    ? tournament.knockoutTeamCount ?? 0
+    : tournament.teamCount ?? tournament.teams.length;
+  const bracketSize = 2 ** Math.ceil(Math.log2(Math.max(2, bracketTeamCount)));
+  const winnerRoundCount = Math.ceil(Math.log2(bracketSize));
+  const firstRoundHasByes = byes.some((bye) => bye.bracket === "winners" && bye.round === 1);
+  const matchByRound = new Map();
+  const byeByRound = new Map();
+  for (const match of matches) {
+    const key = `${match.bracket}-${match.round}`;
+    const items = matchByRound.get(key) ?? [];
+    items.push(match);
+    matchByRound.set(key, items);
+  }
+  for (const bye of byes) {
+    const key = `${bye.bracket}-${bye.round}`;
+    const items = byeByRound.get(key) ?? [];
+    items.push(bye);
+    byeByRound.set(key, items);
+  }
+  const blocks = [];
+  const roundName = (bracket, round, total) => knockoutRoundName(round, total, firstRoundHasByes, bracket);
+  const addTree = (bracket, roundCount, expectedCountForRound) => {
+    let previousCards = [];
+    for (let round = 1; round <= roundCount; round += 1) {
+      const key = `${bracket}-${round}`;
+      const roundByes = (byeByRound.get(key) ?? []).slice().sort((left, right) => left.slotOrder - right.slotOrder);
+      const roundMatches = (matchByRound.get(key) ?? []).slice().sort((left, right) => left.number - right.number);
+      const cards = roundByes.map((bye) => ({
+        isBye: true, number: null, homeTeam: bye.name, awayTeam: "Freilos",
+        homeScore: null, awayScore: null, court: null, scheduledAt: null, winnerLabel: bye.name
+      })).concat(roundMatches.map((match) => ({
+        ...match, winnerLabel: `Sieger Sp. ${match.number}`
+      })));
+      const expectedCount = expectedCountForRound(round);
+      while (cards.length < expectedCount) {
+        const index = cards.length;
+        const sources = previousCards.slice(index * 2, index * 2 + 2);
+        const finalTeams = bracket === "final" && round === 1
+          ? ["Sieger Siegerbaum", "Sieger Verliererbaum"] : [];
+        const homeTeam = sources[0]?.winnerLabel ?? finalTeams[0] ?? "Team folgt";
+        const awayTeam = sources[1]?.winnerLabel ?? finalTeams[1] ?? "Team folgt";
+        cards.push({
+          isPlaceholder: true, number: null, homeTeam, awayTeam, homeScore: null, awayScore: null,
+          court: null, scheduledAt: null, winnerLabel: `Sieger ${roundName(bracket, round, roundCount)} ${index + 1}`
+        });
+      }
+      const title = bracket === "final" && round === 2 ? "Rückspiel-Finale (falls nötig)"
+        : bracket === "thirdPlace" ? "Spiel um Platz 3"
+          : tournament.system === "worldCup" && bracket === "winners"
+            ? `K.-o.-Phase · ${roundName(bracket, round, roundCount)}`
+            : `${tournamentMatchPhaseName(bracket)} · ${roundName(bracket, round, roundCount)}`;
+      blocks.push({ title, bracket, matches: cards, byes: [], round });
+      previousCards = cards;
+    }
+  };
+  addTree("winners", winnerRoundCount, (round) => Math.ceil(bracketSize / 2 ** round));
+  if (tournament.system === "doubleElimination") {
+    const loserRoundCount = Math.max(0, winnerRoundCount * 2 - 2);
+    addTree("losers", loserRoundCount, (round) =>
+      Math.ceil(bracketSize / 2 ** (Math.floor((round + 1) / 2) + 1)));
+    addTree("final", matchByRound.has("final-2") || !tournament.complete ? 2 : 1, () => 1);
+  }
+  if (tournament.system === "worldCup" && tournament.thirdPlaceMatch) {
+    if (!matchByRound.has("thirdPlace-1")) {
+      matchByRound.set("thirdPlace-1", []);
+    }
+    const thirdPlace = matchByRound.get("thirdPlace-1");
+    if (thirdPlace.length) {
+      blocks.push({
+        title: "Spiel um Platz 3", bracket: "thirdPlace", matches: thirdPlace,
+        byes: [], round: 1
+      });
+    } else {
+      blocks.push({
+        title: "Spiel um Platz 3", bracket: "thirdPlace", matches: [{
+          isPlaceholder: true, number: null, homeTeam: "Verlierer Halbfinale 1",
+          awayTeam: "Verlierer Halbfinale 2", homeScore: null, awayScore: null, court: null, scheduledAt: null
+        }], byes: [], round: 1
+      });
+    }
+  }
+  return blocks;
+}
+
 function buildBeamerSlides(tournament) {
   const slides = [];
   const rowsPerSlide = beamerRowsPerSlide();
@@ -1261,12 +1408,15 @@ function buildBeamerSlides(tournament) {
       matchdays.set(match.round, dayMatches);
     }
     const allMatches = [...matchdays].sort(([left], [right]) => left - right);
-    const matchColumns = Math.max(1, Math.floor((window.innerWidth * .64 - 50) / 180));
+    const layoutMode = tournament.beamerLayoutMode ?? "compact";
+    const gridLayout = layoutMode === "grid";
+    const cardLayout = beamerGroupCardCapacity();
+    const matchColumns = gridLayout ? cardLayout.columns : Math.max(1, Math.floor((window.innerWidth * .64 - 50) / 180));
     const cardHeight = Math.max(108, Math.min(132, window.innerHeight * .14));
     const cardGap = window.innerWidth * .0035;
     const usableHeight = window.innerHeight - Math.max(150, window.innerHeight * .18);
     const matchRows = Math.max(1, Math.floor((usableHeight + cardGap) / (cardHeight + cardGap)));
-    const matchCapacity = matchColumns * matchRows;
+    const matchCapacity = gridLayout ? cardLayout.capacity : matchColumns * matchRows;
     const pages = [];
     let page = [];
     let pageMatchCount = 0;
@@ -1285,6 +1435,12 @@ function buildBeamerSlides(tournament) {
       }
     }
     addPage();
+    if (gridLayout && tournament.standings.length) {
+      slides.push({
+        title: tournament.complete ? "Abschlusstabelle · Liga" : "Ligatabelle",
+        content: `<div class="beamer-standings-full">${beamerStandingTable(tournament.standings, true, null, true)}</div>`
+      });
+    }
     for (const pageDays of pages) {
       const firstDay = pageDays[0].matchday;
       const lastDay = pageDays[pageDays.length - 1].matchday;
@@ -1292,50 +1448,78 @@ function buildBeamerSlides(tournament) {
         ? `Spieltag ${firstDay} von ${matchdays.size}${pageDays[0].total > pageDays[0].matches.length
           ? ` · Spiele ${pageDays[0].offset + 1}–${pageDays[0].offset + pageDays[0].matches.length}` : ""}`
         : `Spieltage ${firstDay}–${lastDay} von ${matchdays.size}`;
+      const pageMatches = pageDays.flatMap((day) =>
+        day.matches.map((match) => ({ ...match, groupName: `Spieltag ${day.matchday}` })));
       slides.push({
         title,
-        content: `<div class="beamer-columns beamer-league-layout">
-          <section class="beamer-fixtures"><h3>Spiele auf einen Blick</h3>${beamerRoundRobinMatchCards(pageDays.flatMap((day) =>
-            day.matches.map((match) => ({ ...match, groupName: `Spieltag ${day.matchday}` }))))}</section>
-          <aside class="beamer-standings"><h3>${tournament.complete ? "Abschlusstabelle" : "Aktuelle Ligatabelle"}</h3>
-            ${beamerStandingTable(tournament.standings, true)}</aside>
-        </div>`
+        content: gridLayout
+          ? `<div class="beamer-grid-match-slide">${beamerRoundRobinMatchCards(pageMatches, matchColumns)}</div>`
+          : `<div class="beamer-columns beamer-league-layout">
+              <section class="beamer-fixtures"><h3>Spiele auf einen Blick</h3>${beamerRoundRobinMatchCards(pageMatches)}</section>
+              <aside class="beamer-standings"><h3>${tournament.complete ? "Abschlusstabelle" : "Aktuelle Ligatabelle"}</h3>
+                ${beamerStandingTable(tournament.standings, true, null, true)}</aside>
+            </div>`
       });
     }
-    if (!allMatches.length) {
+    if (!allMatches.length && !gridLayout) {
       slides.push({
         title: tournament.complete ? "Abschlusstabelle · Liga" : "Aktueller Tabellenstand · Liga",
-        content: `<div class="beamer-standings-full">${beamerStandingTable(tournament.standings, true)}</div>`
+        content: `<div class="beamer-standings-full">${beamerStandingTable(tournament.standings, true, null, true)}</div>`
       });
     }
   }
   if (tournament.system === "worldCup") {
-    const groupsPerSlide = 4;
+    const layoutMode = tournament.beamerLayoutMode ?? "compact";
+    const groupsPerSlide = layoutMode === "enlarged" ? 2 : 4;
     const groupMatchCapacity = beamerGroupMatchCapacity();
-    for (let offset = 0; offset < tournament.groups.length; offset += groupsPerSlide) {
-      const groups = tournament.groups.slice(offset, offset + groupsPerSlide);
-      const groupNumbers = new Set(groups.map((group) => group.groupNumber));
-      const matches = groupMatches
-        .filter((match) => groupNumbers.has(match.groupNumber))
-        .sort((left, right) => left.number - right.number);
-      const pageCount = Math.max(1, Math.ceil(matches.length / groupMatchCapacity));
-      for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
-        const pageMatches = matches.slice(pageIndex * groupMatchCapacity, (pageIndex + 1) * groupMatchCapacity);
-        const segment = pageCount > 1
-          ? ` · Spiele ${pageIndex * groupMatchCapacity + 1}–${pageIndex * groupMatchCapacity + pageMatches.length}`
-          : "";
+    if (layoutMode === "grid" && tournament.groups.length) {
+      const columns = tournament.groups.length <= 4 ? 2 : 3;
+      slides.push({
+        title: "Gruppentabellen",
+        content: `<div class="beamer-group-grid" style="--beamer-group-columns:${columns}">
+          ${tournament.groups.map((group) => `<section class="beamer-group-grid-card">
+            <h3>Grp ${beamerGroupLetter(group.groupNumber)}</h3>
+            ${beamerStandingTable(group.standings, true, null, true, tournament.qualifiersPerGroup ?? 2)}
+          </section>`).join("")}
+        </div>`
+      });
+      const { columns: gameColumns, capacity } = beamerGroupCardCapacity();
+      const matches = groupMatches.slice().sort((left, right) => left.number - right.number);
+      for (let offset = 0; offset < matches.length; offset += capacity) {
+        const pageMatches = matches.slice(offset, offset + capacity).map((match) => ({
+          ...match, groupName: `Grp ${beamerGroupLetter(match.groupNumber)}`
+        }));
         slides.push({
-          title: `Gruppenphase · Tabellen & alle Spiele${segment}`,
-          content: `<div class="beamer-worldcup-groups-layout">
-            <aside class="beamer-group-standings" aria-label="Gruppentabellen">
-              ${groups.map((group) => `<section><h3>Grp ${beamerGroupLetter(group.groupNumber)}</h3>
-                ${beamerStandingTable(group.standings, true, null, true)}</section>`).join("")}
-            </aside>
-            <section class="beamer-group-all-matches">
-              ${beamerMatches(pageMatches, true, "Grp")}
-            </section>
-          </div>`
+          title: `Gruppenspiele · ${Math.floor(offset / capacity) + 1}`,
+          content: `<div class="beamer-grid-match-slide">${beamerRoundRobinMatchCards(pageMatches, gameColumns)}</div>`
         });
+      }
+    } else {
+      for (let offset = 0; offset < tournament.groups.length; offset += groupsPerSlide) {
+        const groups = tournament.groups.slice(offset, offset + groupsPerSlide);
+        const groupNumbers = new Set(groups.map((group) => group.groupNumber));
+        const matches = groupMatches
+          .filter((match) => groupNumbers.has(match.groupNumber))
+          .sort((left, right) => left.number - right.number);
+        const pageCount = Math.max(1, Math.ceil(matches.length / groupMatchCapacity));
+        for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
+          const pageMatches = matches.slice(pageIndex * groupMatchCapacity, (pageIndex + 1) * groupMatchCapacity);
+          const segment = pageCount > 1
+            ? ` · Spiele ${pageIndex * groupMatchCapacity + 1}–${pageIndex * groupMatchCapacity + pageMatches.length}`
+            : "";
+          slides.push({
+            title: `Gruppenphase · Tabellen & alle Spiele${segment}`,
+            content: `<div class="beamer-worldcup-groups-layout">
+              <aside class="beamer-group-standings" aria-label="Gruppentabellen">
+                ${groups.map((group) => `<section><h3>Grp ${beamerGroupLetter(group.groupNumber)}</h3>
+                  ${beamerStandingTable(group.standings, true, null, true, tournament.qualifiersPerGroup ?? 2)}</section>`).join("")}
+              </aside>
+              <section class="beamer-group-all-matches">
+                ${beamerMatches(pageMatches, true, "Grp")}
+              </section>
+            </div>`
+          });
+        }
       }
     }
   }
@@ -1343,86 +1527,30 @@ function buildBeamerSlides(tournament) {
     ? []
     : tournament.matches.filter((match) => match.bracket !== "groups");
   if (knockout.length || tournament.byes.length) {
-    const rounds = new Map();
-    for (const item of [...knockout, ...tournament.byes]) {
-      const key = `${item.bracket}-${item.round}`;
-      const roundItems = rounds.get(key) ?? { matches: [], byes: [] };
-      if ("homeTeam" in item) roundItems.matches.push(item);
-      else roundItems.byes.push(item);
-      rounds.set(key, roundItems);
-    }
-    const bracketOrder = { winners: 0, losers: 1, final: 2, thirdPlace: 3 };
-    const orderedRounds = [...rounds].sort(([left], [right]) => {
-      const [leftBracket, leftRound] = left.split("-");
-      const [rightBracket, rightRound] = right.split("-");
-      return bracketOrder[leftBracket] - bracketOrder[rightBracket] || Number(leftRound) - Number(rightRound);
-    });
-    const roundBlocks = orderedRounds.map(([key, { matches, byes }]) => {
-      const [bracket, round] = key.split("-");
-      const roundNumber = Number(round);
-      const roundCount = Math.max(...[...knockout, ...tournament.byes]
-        .filter((item) => item.bracket === bracket).map((item) => item.round));
-      const firstRoundHasByes = bracket === "winners" && tournament.byes.some((bye) => bye.bracket === bracket && bye.round === 1);
-      const phase = bracket === "thirdPlace" ? "Spiel um Platz 3"
-        : tournament.system === "worldCup" ? `K.-o.-Phase · ${knockoutRoundName(roundNumber, roundCount, firstRoundHasByes, bracket)}`
-          : `${tournamentMatchPhaseName(bracket)} · ${knockoutRoundName(roundNumber, roundCount, firstRoundHasByes, bracket)}`;
-      return { title: phase, bracket, matches, byes, cost: matches.length + byes.length + 2 };
-    });
-    const knockoutPages = [];
-    let pageBlocks = [];
-    let pageRows = 0;
-    for (const block of roundBlocks) {
-      if (pageBlocks.length && pageRows + block.cost > rowsPerSlide) {
-        knockoutPages.push({ blocks: pageBlocks, rows: pageRows });
-        pageBlocks = [];
-        pageRows = 0;
-      }
-      if (block.cost > rowsPerSlide) {
-        if (pageBlocks.length) knockoutPages.push({ blocks: pageBlocks, rows: pageRows });
-        pageBlocks = [];
-        if (!block.matches.length) {
-          knockoutPages.push({ blocks: [block], rows: block.cost });
-          continue;
-        }
-        let offset = 0;
-        while (offset < block.matches.length) {
-          const matchCapacity = Math.max(1, rowsPerSlide - 2 - (offset === 0 ? block.byes.length : 0));
-          const matches = block.matches.slice(offset, offset + matchCapacity);
-          knockoutPages.push({ blocks: [{ ...block, matches, byes: offset === 0 ? block.byes : [] }],
-            rows: matches.length + (offset === 0 ? block.byes.length : 0) + 2 });
-          offset += matches.length;
-        }
-        pageRows = 0;
-      } else {
-        pageBlocks.push(block);
-        pageRows += block.cost;
-      }
-    }
-    if (pageBlocks.length) knockoutPages.push({ blocks: pageBlocks, rows: pageRows });
-    if (tournament.system === "worldCup") {
-      knockoutPages.forEach(({ blocks }, index) => {
-        const largestRound = Math.max(...blocks.map((block) => block.matches.length));
-        const includeFinal = index === knockoutPages.length - 1 && tournament.complete &&
-          tournament.finalStandings.length > 0 && largestRound <= 4 && tournament.finalStandings.length <= 8;
-        slides.push({
-          title: `K.-o.-Phase · ${blocks.map((block) => block.title.replace(/^K\.-o\.-Phase\s*·\s*/i, "")).join(" · ")}`,
-          content: `<div class="beamer-worldcup-knockout${includeFinal ? " has-final-table" : ""}">
-            <section class="beamer-worldcup-bracket">${beamerKnockoutBracket(blocks)}</section>
-            ${includeFinal ? `<aside class="beamer-worldcup-final"><h3>Abschlusstabelle</h3>${beamerFinalStandingTable(tournament.finalStandings)}</aside>` : ""}
-          </div>`
-        });
+    const roundBlocks = beamerCompleteBracketBlocks(knockout, tournament.byes, tournament);
+    if (tournament.system === "doubleElimination") {
+      const winners = roundBlocks.filter((block) => block.bracket === "winners");
+      const lower = roundBlocks.filter((block) => block.bracket === "losers" || block.bracket === "final");
+      slides.push({
+        title: "Siegerbaum",
+        content: `<div class="beamer-worldcup-knockout"><section class="beamer-worldcup-bracket">
+          ${beamerKnockoutBracket(winners)}</section></div>`
+      });
+      slides.push({
+        title: "Verliererbaum & Finale",
+        content: `<div class="beamer-worldcup-knockout"><section class="beamer-worldcup-bracket">
+          ${beamerKnockoutBracket(lower)}</section></div>`
       });
     } else {
-      knockoutPages.forEach(({ blocks, rows }, index) => {
-        const appendFinal = index === knockoutPages.length - 1 && tournament.finalStandings.length > 0 &&
-          tournament.complete && rows <= 4 && tournament.finalStandings.length <= 6;
-        slides.push({
-          title: blocks.map((block) => block.title).join(" · "),
-          content: appendFinal
-            ? `<div class="beamer-knockout-columns"><div>${blocks.map((block) => `<section class="beamer-knockout-block"><h3>${escapeHtml(block.title)}</h3>${beamerMatches(block.matches)}${beamerByes(block.byes)}</section>`).join("")}</div>
-                <section class="beamer-knockout-final"><h3>Abschlusstabelle</h3>${beamerStandingTable(tournament.finalStandings, true, "rankLabel")}</section></div>`
-            : `<div class="beamer-knockout-fixtures">${blocks.map((block) => `<section class="beamer-knockout-block"><h3>${escapeHtml(block.title)}</h3>${beamerMatches(block.matches)}${beamerByes(block.byes)}</section>`).join("")}</div>`
-        });
+      const title = tournament.system === "worldCup" ? "K.-o.-Phase" : "K.-o.-Baum";
+      const includeFinalTable = tournament.system === "worldCup" && tournament.complete &&
+        tournament.finalStandings.length > 0 && tournament.finalStandings.length <= 8;
+      slides.push({
+        title,
+        content: `<div class="beamer-worldcup-knockout${includeFinalTable ? " has-final-table" : ""}">
+          <section class="beamer-worldcup-bracket">${beamerKnockoutBracket(roundBlocks)}</section>
+          ${includeFinalTable ? `<aside class="beamer-worldcup-final"><h3>Abschlusstabelle</h3>${beamerFinalStandingTable(tournament.finalStandings)}</aside>` : ""}
+        </div>`
       });
     }
   }
@@ -1432,6 +1560,18 @@ function buildBeamerSlides(tournament) {
     slides.push({
       title: "Abschlusstabelle",
       content: `<div class="beamer-standings-full">${beamerStandingTable(tournament.finalStandings, true, "rankLabel")}</div>`
+    });
+  }
+  if (tournament.beamerAdEnabled && tournament.beamerAdUrl) {
+    const mediaUrl = escapeHtml(tournament.beamerAdUrl);
+    const media = tournament.beamerAdMimeType.startsWith("video/")
+      ? `<video class="beamer-ad-media beamer-ad-video" src="${mediaUrl}" autoplay muted playsinline loop></video>`
+      : `<img class="beamer-ad-media" src="${mediaUrl}" alt="Werbung">`;
+    slides.push({
+      title: "Werbung",
+      kind: "ad",
+      durationSeconds: tournament.beamerAdDurationSeconds ?? 15,
+      content: `<div class="beamer-ad-slide-content">${media}</div>`
     });
   }
   return slides.length ? slides : [{ title: "Turnierübersicht", content: `<p class="beamer-empty">Der Spielplan wurde noch nicht veröffentlicht.</p>` }];
@@ -1464,23 +1604,40 @@ async function renderBeamer() {
       badge.className = isPaused ? "beamer-live-badge beamer-live-paused" : "beamer-live-badge beamer-live-active";
     }
     if (isPaused) {
-      window.clearInterval(slideTimer);
+      window.clearTimeout(slideTimer);
       window.clearInterval(refreshTimer);
       slideTimer = null;
       refreshTimer = null;
+      document.querySelectorAll(".beamer-ad-video").forEach((video) => video.pause());
     } else {
+      document.querySelectorAll(".beamer-ad-video").forEach((video) => video.play().catch((error) => {
+        console.error("Werbevideo konnte nicht fortgesetzt werden.", error);
+      }));
       resumeTimers();
     }
   };
+  const scheduleSlideAdvance = () => {
+    window.clearTimeout(slideTimer);
+    slideTimer = null;
+    if (isPaused || slides.length < 2) return;
+    const duration = (slides[slideIndex]?.durationSeconds ?? 20) * 1000;
+    slideTimer = window.setTimeout(() => {
+      slideIndex = (slideIndex + 1) % slides.length;
+      draw();
+    }, duration);
+  };
   const resumeTimers = () => {
-    slideTimer = window.setInterval(() => { slideIndex = (slideIndex + 1) % slides.length; draw(); }, 20000);
-    refreshTimer = window.setInterval(() => fetchData().catch(() => {
-      const badge = document.querySelector("#beamer-live-badge");
-      if (badge) {
-        badge.textContent = `Verbindung unterbrochen – Retry in 12s`;
-        badge.className = "beamer-live-badge beamer-live-error";
-      }
-    }), 12000);
+    if (isPaused) return;
+    scheduleSlideAdvance();
+    if (!refreshTimer) {
+      refreshTimer = window.setInterval(() => fetchData().catch(() => {
+        const badge = document.querySelector("#beamer-live-badge");
+        if (badge) {
+          badge.textContent = `Verbindung unterbrochen – Retry in 12s`;
+          badge.className = "beamer-live-badge beamer-live-error";
+        }
+      }), 12000);
+    }
   };
   const updateLiveBadge = () => {
     const badge = document.querySelector("#beamer-live-badge");
@@ -1502,11 +1659,21 @@ async function renderBeamer() {
       ? `/api/public/tournaments/${encodeURIComponent(token)}`
       : `/api/tournaments/${encodeURIComponent(privateId)}/beamer`;
     const result = await api(endpoint);
-    tournament = result.tournament;
-    slides = buildBeamerSlides(tournament);
-    slideIndex %= slides.length;
+    const nextTournament = result.tournament;
+    const activeSlide = slides[slideIndex];
+    const keepActiveAd = activeSlide?.kind === "ad" && tournament &&
+      nextTournament.beamerAdUrl === tournament.beamerAdUrl &&
+      nextTournament.beamerAdMimeType === tournament.beamerAdMimeType &&
+      nextTournament.beamerAdDurationSeconds === tournament.beamerAdDurationSeconds;
+    const changed = !tournament || JSON.stringify(tournament) !== JSON.stringify(nextTournament);
+    tournament = nextTournament;
+    if (changed) {
+      slides = buildBeamerSlides(tournament);
+      slideIndex %= slides.length;
+    }
     lastUpdateTime = new Intl.DateTimeFormat("de-DE", { timeStyle: "short", timeZone: "Europe/Berlin" }).format(new Date());
-    draw();
+    if (changed && !keepActiveAd) draw();
+    else updateLiveBadge();
   };
   const draw = () => {
     const slide = slides[slideIndex];
@@ -1544,9 +1711,10 @@ async function renderBeamer() {
             : `<span class="beamer-status">Intern</span>`}
         </div>
       </header>
-      <section class="beamer-slide"><div class="beamer-slide-heading"><h2>${escapeHtml(slide.title)}</h2>
-        ${tournament.winner ? `<span class="beamer-winner">Sieger: ${escapeHtml(tournament.winner)}</span>` : ""}</div>
-        ${slide.content}</section>
+      <section class="beamer-slide${slide.kind === "ad" ? " beamer-ad-slide" : ""}">${slide.kind === "ad" ? slide.content
+        : `<div class="beamer-slide-heading"><h2>${escapeHtml(slide.title)}</h2>
+          ${tournament.winner ? `<span class="beamer-winner">Sieger: ${escapeHtml(tournament.winner)}</span>` : ""}</div>
+          ${slide.content}`}</section>
     </main>`;
     drawBeamerBracketConnections();
     document.querySelector("#beamer-pause").addEventListener("click", togglePause);
@@ -1557,6 +1725,7 @@ async function renderBeamer() {
       else document.exitFullscreen();
     });
     updateClock();
+    scheduleSlideAdvance();
   };
   const updateClock = () => {
     const clock = document.querySelector("#beamer-clock");
@@ -1589,7 +1758,7 @@ async function renderBeamer() {
   window.addEventListener("keydown", handleKeyDown);
   window.addEventListener("resize", handleResize);
   window.addEventListener("beforeunload", () => {
-    if (slideTimer) window.clearInterval(slideTimer);
+    if (slideTimer) window.clearTimeout(slideTimer);
     if (refreshTimer) window.clearInterval(refreshTimer);
     window.clearInterval(clockTimer);
     window.clearTimeout(resizeTimer);
@@ -1718,6 +1887,7 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
       <div class="field"><label for="standalone-organizer-name">Veranstaltername</label>
         <input id="standalone-organizer-name" name="organizerName" maxlength="120" value="${escapeHtml(tournament.organizerName || "")}"></div>
       <div class="field"><label for="standalone-logo">Veranstalterlogo (JPEG, PNG oder GIF)</label><input id="standalone-logo" name="logo" type="file" accept="image/jpeg,image/png,image/gif"></div>
+      ${beamerAdvancedSettingsMarkup(tournament, "standalone")}
       <div class="tournament-display-actions">
         <button class="button primary" type="submit">Einstellungen speichern</button>
         <a class="button" href="${tournament.isPublic
@@ -1820,7 +1990,10 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
         body: JSON.stringify({
           isPublic: values.has("isPublic"),
           showPlayerNames: values.has("showPlayerNames"),
-          organizerName: values.get("organizerName")
+          organizerName: values.get("organizerName"),
+          beamerLayoutMode: values.get("beamerLayoutMode"),
+          beamerAdEnabled: values.has("beamerAdEnabled"),
+          beamerAdDurationSeconds: Number(values.get("beamerAdDurationSeconds"))
         })
       });
       const logo = values.get("logo");
@@ -1829,10 +2002,19 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
         upload.append("logo", logo);
         await api(`/api/tournaments/${tournamentId}/logo`, { method: "POST", body: upload });
       }
+      const ad = values.get("beamerAdFile");
+      if (ad?.size) {
+        const upload = new FormData();
+        upload.append("ad", ad);
+        await api(`/api/tournaments/${tournamentId}/beamer-ad`, { method: "POST", body: upload });
+      }
       showNotice("Anzeigeeinstellungen gespeichert.");
       await renderStandaloneTournaments(tournamentId);
     } catch (error) { showNotice(error.message, true); }
   });
+  wireBeamerAdRemove("standalone-remove-beamer-ad",
+    `/api/tournaments/${tournamentId}/beamer-ad`,
+    () => renderStandaloneTournaments(tournamentId));
   document.querySelector("#standalone-player-create")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
@@ -3938,6 +4120,7 @@ async function renderCampTournaments(campId, tournamentId = null) {
             <input id="camp-tournament-organizer" name="organizerName" maxlength="120" value="${escapeHtml(tournament.organizerName || camp.title)}"></div>
           <div class="field"><label for="camp-tournament-logo">Eigenes Turnierlogo (JPEG, PNG oder GIF; sonst Camp-Logo)</label>
             <input id="camp-tournament-logo" name="logo" type="file" accept="image/jpeg,image/png,image/gif"></div>
+          ${beamerAdvancedSettingsMarkup(tournament, "camp")}
           <div class="tournament-display-actions">
             <button class="button primary" type="submit">Einstellungen speichern</button>
             ${tournament.isPublic ? `<a class="button" href="/turnier/${encodeURIComponent(tournament.publicToken)}" target="_blank" rel="noopener">Öffentliche Übersicht öffnen</a>
@@ -4000,7 +4183,10 @@ async function renderCampTournaments(campId, tournamentId = null) {
           body: JSON.stringify({
             isPublic: values.has("isPublic"),
             showPlayerNames: values.has("showPlayerNames"),
-            organizerName: values.get("organizerName")
+            organizerName: values.get("organizerName"),
+            beamerLayoutMode: values.get("beamerLayoutMode"),
+            beamerAdEnabled: values.has("beamerAdEnabled"),
+            beamerAdDurationSeconds: Number(values.get("beamerAdDurationSeconds"))
           })
         });
         const logo = values.get("logo");
@@ -4009,10 +4195,19 @@ async function renderCampTournaments(campId, tournamentId = null) {
           upload.append("logo", logo);
           await api(`/api/camps/${campId}/tournaments/${tournamentId}/logo`, { method: "POST", body: upload });
         }
+        const ad = values.get("beamerAdFile");
+        if (ad?.size) {
+          const upload = new FormData();
+          upload.append("ad", ad);
+          await api(`/api/camps/${campId}/tournaments/${tournamentId}/beamer-ad`, { method: "POST", body: upload });
+        }
         showNotice("Anzeigeeinstellungen gespeichert.");
         await renderCampTournaments(campId, tournamentId);
       } catch (error) { showNotice(error.message, true); }
     });
+    wireBeamerAdRemove(`camp-remove-beamer-ad`,
+      `/api/camps/${campId}/tournaments/${tournamentId}/beamer-ad`,
+      () => renderCampTournaments(campId, tournamentId));
     if (tournament.system !== "roundRobin" && tournament.matches.length) {
       requestAnimationFrame(drawKnockoutBracketConnections);
     }

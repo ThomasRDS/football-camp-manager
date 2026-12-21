@@ -1915,6 +1915,92 @@ test("standalone tournaments support local rosters, mixing, public QR access, an
   await request(app).get(`/api/public/tournaments/${renewed.body.publicToken}`).expect(404);
 });
 
+test("beamer layout settings and advertisement uploads work for standalone and camp tournaments", async () => {
+  await signIn();
+  const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const standalone = await agent.post("/api/tournaments").set("X-CSRF-Token", token).send({
+    name: "Beamer-Test",
+    system: "roundRobin",
+    teamCount: 2,
+    teamSize: 2,
+    venueCount: 1,
+    isPublic: true
+  }).expect(201);
+  const standaloneId = standalone.body.tournament.id as string;
+  assert.equal(standalone.body.tournament.beamerLayoutMode, "compact");
+  await agent.put(`/api/tournaments/${standaloneId}/display-settings`).set("X-CSRF-Token", token)
+    .send({
+      isPublic: true, showPlayerNames: false, organizerName: "",
+      beamerLayoutMode: "grid", beamerAdEnabled: true, beamerAdDurationSeconds: 45
+    }).expect(200, {
+      isPublic: true, beamerLayoutMode: "grid", beamerAdEnabled: true, beamerAdDurationSeconds: 45
+    });
+  await agent.put(`/api/tournaments/${standaloneId}/display-settings`).set("X-CSRF-Token", token)
+    .send({
+      isPublic: true, showPlayerNames: false, organizerName: "",
+      beamerLayoutMode: "grid", beamerAdEnabled: true, beamerAdDurationSeconds: 4
+    }).expect(400);
+  await agent.post(`/api/tournaments/${standaloneId}/beamer-ad`).set("X-CSRF-Token", token)
+    .attach("ad", Buffer.from("not an image"), { filename: "ad.png", contentType: "image/png" }).expect(400);
+  await request(app).get(`/api/tournaments/${standaloneId}/beamer-ad`).expect(401);
+  const uploadedStandaloneAd = await agent.post(`/api/tournaments/${standaloneId}/beamer-ad`)
+    .set("X-CSRF-Token", token)
+    .attach("ad", image, { filename: "ad.png", contentType: "image/png" }).expect(200);
+  assert.deepEqual(uploadedStandaloneAd.body, { uploaded: true });
+  const standaloneAd = await agent.get(`/api/tournaments/${standaloneId}/beamer-ad`)
+    .expect(200).expect("Content-Type", /image\/png/);
+  assert.equal(standaloneAd.headers["cache-control"], "no-store");
+  assert.deepEqual(standaloneAd.body, image);
+  const standaloneBeamer = await agent.get(`/api/tournaments/${standaloneId}/beamer`).expect(200);
+  assert.equal(standaloneBeamer.body.tournament.beamerLayoutMode, "grid");
+  assert.equal(standaloneBeamer.body.tournament.beamerAdDurationSeconds, 45);
+  assert.equal(standaloneBeamer.body.tournament.beamerAdMimeType, "image/png");
+  const standalonePublic = await request(app)
+    .get(`/api/public/tournaments/${standalone.body.tournament.publicToken}`).expect(200);
+  assert.equal(standalonePublic.body.tournament.beamerAdUrl, `/api/public/tournaments/${standalone.body.tournament.publicToken}/beamer-ad`);
+  await request(app).get(standalonePublic.body.tournament.beamerAdUrl).expect(200).expect("Content-Type", /image\/png/);
+  await agent.delete(`/api/tournaments/${standaloneId}/beamer-ad`).set("X-CSRF-Token", token).expect(204);
+  await request(app).get(standalonePublic.body.tournament.beamerAdUrl).expect(404);
+
+  const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
+    title: "Beamer-Camp",
+    location: "Sportplatz",
+    startsOn: "2027-07-12",
+    endsOn: "2027-07-16",
+    description: "",
+    memberFee: 0,
+    nonMemberFee: 0,
+    dailyStart: "08:00",
+    dailyEnd: "17:00",
+    isPublic: true
+  }).expect(201);
+  const campId = camp.body.camp.id as string;
+  const campTournament = await agent.post(`/api/camps/${campId}/tournaments`).set("X-CSRF-Token", token).send({
+    name: "Camp-Beamer",
+    system: "roundRobin",
+    teamCount: 2,
+    teamSize: 2,
+    venueCount: 1
+  }).expect(201);
+  const campTournamentId = campTournament.body.tournament.id as string;
+  await agent.put(`/api/camps/${campId}/tournaments/${campTournamentId}/display-settings`)
+    .set("X-CSRF-Token", token).send({
+      isPublic: true, showPlayerNames: false, organizerName: "Beamer-Camp",
+      beamerLayoutMode: "enlarged", beamerAdEnabled: true, beamerAdDurationSeconds: 30
+    }).expect(200);
+  await agent.post(`/api/camps/${campId}/tournaments/${campTournamentId}/beamer-ad`)
+    .set("X-CSRF-Token", token)
+    .attach("ad", image, { filename: "camp-ad.png", contentType: "image/png" }).expect(200);
+  const campPublic = await agent.get(`/api/camps/${campId}/tournaments/${campTournamentId}`).expect(200);
+  assert.equal(campPublic.body.beamerLayoutMode, "enlarged");
+  assert.equal(campPublic.body.beamerAdDurationSeconds, 30);
+  await agent.get(campPublic.body.beamerAdUrl).expect(200).expect("Content-Type", /image\/png/);
+  await request(app).get(`/api/public/tournaments/${campPublic.body.publicToken}/beamer-ad`)
+    .expect(200).expect("Content-Type", /image\/png/);
+  await agent.delete(`/api/camps/${campId}/tournaments/${campTournamentId}/beamer-ad`)
+    .set("X-CSRF-Token", token).expect(204);
+});
+
 test("round-robin schedule uses available courts as soon as both teams are free", async () => {
   await signIn();
   const created = await agent.post("/api/tournaments").set("X-CSRF-Token", token).send({

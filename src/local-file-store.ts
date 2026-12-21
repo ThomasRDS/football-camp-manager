@@ -6,8 +6,13 @@ const MIME_EXTENSIONS: Record<string, string> = {
   "application/pdf": ".pdf",
   "image/jpeg": ".jpg",
   "image/png": ".png",
-  "image/gif": ".gif"
+  "image/gif": ".gif",
+  "image/webp": ".webp",
+  "video/mp4": ".mp4",
+  "video/webm": ".webm"
 };
+
+export class InvalidStoredFileError extends Error {}
 
 export class LocalFileStore {
   constructor(private readonly root: string) {}
@@ -35,6 +40,14 @@ export class LocalFileStore {
     return this.save(buffer, MIME_EXTENSIONS["application/pdf"]);
   }
 
+  async saveBeamerAd(buffer: Buffer, mimeType: string): Promise<string> {
+    const extension = MIME_EXTENSIONS[mimeType];
+    if (!extension || !hasBeamerAdSignature(buffer, mimeType)) {
+      throw new InvalidStoredFileError("Das Werbemedium passt nicht zum ausgewählten Dateiformat.");
+    }
+    return this.save(buffer, extension);
+  }
+
   private async save(buffer: Buffer, extension: string): Promise<string> {
     await mkdir(this.root, { recursive: true });
     const id = `${randomUUID()}${extension}`;
@@ -55,7 +68,7 @@ export class LocalFileStore {
   }
 
   private pathFor(id: string): string {
-    if (!/^[0-9a-f-]{36}\.(pdf|jpg|png|gif)$/.test(id)) {
+    if (!/^[0-9a-f-]{36}\.(pdf|jpg|png|gif|webp|mp4|webm)$/.test(id)) {
       throw new Error("Ungültige Datei-ID.");
     }
     const filePath = path.resolve(this.root, id);
@@ -81,5 +94,18 @@ function hasImageSignature(buffer: Buffer, mimeType: string): boolean {
     const signature = buffer.subarray(0, 6).toString("ascii");
     return signature === "GIF87a" || signature === "GIF89a";
   }
+  if (mimeType === "image/webp") {
+    return buffer.length >= 12 && buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+      buffer.subarray(8, 12).toString("ascii") === "WEBP";
+  }
   return false;
+}
+
+function hasBeamerAdSignature(buffer: Buffer, mimeType: string): boolean {
+  if (mimeType.startsWith("image/")) return hasImageSignature(buffer, mimeType);
+  if (mimeType === "video/mp4") {
+    return buffer.length >= 12 && buffer.subarray(4, 8).toString("ascii") === "ftyp";
+  }
+  return mimeType === "video/webm" && buffer.length >= 4 &&
+    buffer.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
 }
