@@ -1213,7 +1213,24 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(404).json({ error: "Dieses öffentliche Turnier ist nicht verfügbar." });
       return;
     }
-    const url = `${getPublicBaseUrl(options.publicUrl)}/turnier/${encodeURIComponent(token)}`;
+    // Fallback-Kette: CAMPS_PUBLIC_URL > Request-Origin (lokal/Dev) > 503
+    let baseUrl: string;
+    try {
+      baseUrl = getPublicBaseUrl(options.publicUrl);
+    } catch (error) {
+      if (!(error instanceof PublicUrlConfigurationError)) throw error;
+      const host = request.get("host");
+      if (!host) {
+        response.status(503).json({ error: error.message });
+        return;
+      }
+      const forwardedProto = request.get("x-forwarded-proto");
+      const protocol = forwardedProto === "http" || forwardedProto === "https"
+        ? forwardedProto
+        : request.protocol;
+      baseUrl = `${protocol}://${host}`;
+    }
+    const url = `${baseUrl}/turnier/${encodeURIComponent(token)}`;
     const svg = await QRCode.toString(url, { type: "svg", errorCorrectionLevel: "M", margin: 4, width: 400 });
     response.set({ "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "no-store" }).send(svg);
   }));
@@ -5922,7 +5939,7 @@ function newsletterUnsubscribeUrl(baseUrl: string, secret: string, subscriberId:
   return `${baseUrl}/api/public/newsletter/unsubscribe?${query.toString()}`;
 }
 
-function getPublicBaseUrl(configuredUrl?: string): string {
+export function getPublicBaseUrl(configuredUrl?: string): string {
   const candidate = configuredUrl?.trim();
   if (!candidate) {
     throw new PublicUrlConfigurationError("CAMPS_PUBLIC_URL muss für öffentliche Links konfiguriert werden.");

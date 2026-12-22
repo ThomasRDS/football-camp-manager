@@ -1116,23 +1116,6 @@ function beamerStandingTable(rows, showRank = false, rankKey = null, compact = f
           <td>${row.goalDifference > 0 ? "+" : ""}${row.goalDifference}</td><td>${row.points}</td>`}</tr>`).join("")}</tbody></table></div>`;
 }
 
-function beamerMatches(matches, showGroup = false, groupLabel = "Gr.") {
-  const groupTable = showGroup;
-  return `<div class="beamer-table-wrap beamer-match-table-wrap"><table class="beamer-table beamer-match-table${groupTable ? " beamer-match-table-groups" : ""}"><thead><tr>
-    ${groupTable
-      ? `<th>SpNr</th><th>Feld</th><th>${escapeHtml(groupLabel)}</th><th>Zeit</th><th>Mannschaft 1</th><th>Ergebnis</th><th>Mannschaft 2</th>`
-      : "<th>Nr.</th><th>Heim</th><th>Erg.</th><th>Gast</th><th>Pl.</th><th>Zeit</th>"}</tr></thead><tbody>
-    ${matches.map((match) => `<tr><td>${match.number}</td>
-      ${groupTable
-        ? `<td>${match.court}</td><td>${beamerGroupLetter(match.groupNumber)}</td>
-          <td>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "–"}</td>`
-        : ""}
-      <td title="${escapeHtml(match.homeTeam)}">${escapeHtml(match.homeTeam)}</td>
-      <td class="beamer-score">${match.homeScore === null ? "–" : `${match.homeScore} : ${match.awayScore}`}</td>
-      <td title="${escapeHtml(match.awayTeam)}">${escapeHtml(match.awayTeam)}</td>${groupTable ? "" : `<td>${match.court}</td>
-        <td>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "–"}</td>`}</tr>`).join("")}</tbody></table></div>`;
-}
-
 function beamerGroupLetter(groupNumber) {
   return groupNumber >= 1 && groupNumber <= 26
     ? String.fromCharCode(64 + groupNumber)
@@ -1188,13 +1171,13 @@ function wireBeamerAdRemove(buttonId, endpoint, rerender) {
 
 function beamerKnockoutMatch(match, roundIndex, slot) {
   const score = match.homeScore === null ? "–" : `${match.homeScore} : ${match.awayScore}`;
-  const detail = match.isBye ? "Freilos · direkt weiter" : match.isPlaceholder ? "Team folgt"
-    : `Sp. ${match.number} · Pl. ${match.court}${match.scheduledAt ? ` · ${escapeHtml(match.scheduledAt.slice(11, 16))}` : ""}`;
+  const detail = match.isBye ? "Freilos · direkt weiter" : match.isPlaceholder ? (match.winnerLabel ?? "Sieger folgt")
+    : `Sp. ${match.number} · Platz ${match.court}${match.scheduledAt ? ` · ${escapeHtml(match.scheduledAt.slice(11, 16))}` : ""}`;
   return `<article class="beamer-bracket-match${match.isBye ? " beamer-bracket-bye" : ""}${match.isPlaceholder ? " beamer-bracket-placeholder" : ""}" data-round="${roundIndex}" data-slot="${slot}"
       aria-label="${escapeHtml(match.homeTeam)} ${escapeHtml(score)} ${escapeHtml(match.awayTeam)}">
+    <small class="beamer-bracket-match-header">${detail}</small>
     <div><span title="${escapeHtml(match.homeTeam)}">${escapeHtml(match.homeTeam)}</span><strong>${match.homeScore ?? "–"}</strong></div>
     <div><span title="${escapeHtml(match.awayTeam)}">${escapeHtml(match.awayTeam)}</span><strong>${match.awayScore ?? "–"}</strong></div>
-    <small>${detail}</small>
   </article>`;
 }
 
@@ -1255,59 +1238,105 @@ function beamerFinalStandingTable(rows) {
 }
 
 function beamerRoundRobinMatchCards(matches, columns = null) {
-  const density = matches.length > 6 ? "dense" : matches.length > 2 ? "medium" : "spacious";
-  const columnClass = columns ? ` beamer-match-cards-columns-${columns}` : "";
-  return `<div class="beamer-match-cards beamer-match-cards-${density}${columnClass}">${matches.map((match) => `
-    <article class="beamer-match-card">
-      <header class="beamer-match-card-header">
-        <span class="beamer-match-number">Spiel ${match.number}</span>
-        <span class="beamer-match-phase">${escapeHtml(match.groupName)}</span>
-      </header>
-      <div class="beamer-match-card-body">
-        <div class="beamer-match-team beamer-match-home">${escapeHtml(match.homeTeam)}</div>
-        <div class="beamer-match-card-score">
-          <strong>${match.homeScore === null ? "–" : match.homeScore}</strong>
-          <span>:</span>
-          <strong>${match.awayScore === null ? "–" : match.awayScore}</strong>
-        </div>
-        <div class="beamer-match-team beamer-match-away">${escapeHtml(match.awayTeam)}</div>
-      </div>
-      <footer class="beamer-match-card-footer">
-        <span>Feld ${match.court}</span>
-        <time>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "Uhrzeit offen"}</time>
-      </footer>
-    </article>`).join("")}</div>`;
+  // Group matches by matchday
+  const matchdayGroups = new Map();
+  for (const match of matches) {
+    const day = match.round || 1;
+    const dayMatches = matchdayGroups.get(day) ?? [];
+    dayMatches.push(match);
+    matchdayGroups.set(day, dayMatches);
+  }
+  
+  const sortedDays = [...matchdayGroups.keys()].sort((a, b) => a - b);
+  
+  return `<div class="beamer-match-cards-grid">${sortedDays.map((day, dayIndex) => {
+    const dayMatches = matchdayGroups.get(day);
+    const bgClass = dayIndex % 2 === 0 ? 'beamer-matchday-odd' : 'beamer-matchday-even';
+    return `<div class="beamer-matchday-block ${bgClass}">
+      <div class="beamer-matchday-header">Spieltag ${day}</div>
+      <table class="beamer-match-table">
+        <thead>
+          <tr>
+            <th>Nr</th>
+            <th>Zeit</th>
+            <th>Feld</th>
+            <th>Heim</th>
+            <th>Erg.</th>
+            <th>Gast</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${dayMatches.map((match) => `<tr>
+            <td>${match.number}</td>
+            <td>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "–"}</td>
+            <td>${match.court}</td>
+            <td title="${escapeHtml(match.homeTeam)}">${escapeHtml(match.homeTeam)}</td>
+            <td class="beamer-score">${match.homeScore === null ? "-:-" : `${match.homeScore}:${match.awayScore}`}</td>
+            <td title="${escapeHtml(match.awayTeam)}">${escapeHtml(match.awayTeam)}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>`;
+  }).join("")}</div>`;
 }
 
-function beamerByes(byes) {
-  return byes.length ? `<div class="beamer-byes"><h3>Freilos · direkt weiter</h3>
-    ${byes.map((bye) => `<span class="beamer-bye">${escapeHtml(bye.name)}</span>`).join("")}</div>` : "";
-}
-
-function beamerRowsPerSlide() {
-  const usableHeight = Math.max(360, window.innerHeight - Math.max(70, window.innerHeight * .11) - 115);
-  return Math.max(6, Math.floor(usableHeight / 38));
+function beamerWorldCupMatchCards(matches) {
+  // Group matches by matchday only (alle Gruppen eines Spieltags zusammen)
+  const matchdayGroups = new Map();
+  for (const match of matches) {
+    const day = match.round || 1;
+    const dayMatches = matchdayGroups.get(day) ?? [];
+    dayMatches.push(match);
+    matchdayGroups.set(day, dayMatches);
+  }
+  
+  const sortedDays = [...matchdayGroups.keys()].sort((a, b) => a - b);
+  
+  return `<div class="beamer-match-cards-grid">${sortedDays.map((day, dayIndex) => {
+    const dayMatches = matchdayGroups.get(day);
+    // Sortiere innerhalb des Spieltags nach Gruppe, dann nach Spielnummer
+    dayMatches.sort((a, b) => {
+      if (a.groupNumber !== b.groupNumber) return a.groupNumber - b.groupNumber;
+      return a.number - b.number;
+    });
+    const bgClass = dayIndex % 2 === 0 ? 'beamer-matchday-odd' : 'beamer-matchday-even';
+    return `<div class="beamer-matchday-block ${bgClass}">
+      <div class="beamer-matchday-header">Spieltag ${day}</div>
+      <table class="beamer-match-table">
+        <thead>
+          <tr>
+            <th>Nr</th>
+            <th>Zeit</th>
+            <th>Feld</th>
+            <th>Grp</th>
+            <th>Heim</th>
+            <th>Erg.</th>
+            <th>Gast</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${dayMatches.map((match) => `<tr>
+            <td>${match.number}</td>
+            <td>${match.scheduledAt ? escapeHtml(match.scheduledAt.slice(11, 16)) : "–"}</td>
+            <td>${match.court}</td>
+            <td>${match.groupNumber ? String.fromCharCode(64 + match.groupNumber) : "–"}</td>
+            <td title="${escapeHtml(match.homeTeam)}">${escapeHtml(match.homeTeam)}</td>
+            <td class="beamer-score">${match.homeScore === null ? "-:-" : `${match.homeScore}:${match.awayScore}`}</td>
+            <td title="${escapeHtml(match.awayTeam)}">${escapeHtml(match.awayTeam)}</td>
+          </tr>`).join("")}
+        </tbody>
+      </table>
+    </div>`;
+  }).join("")}</div>`;
 }
 
 function beamerGroupMatchCapacity() {
-  const height = window.innerHeight;
-  const appPadding = Math.max(10, Math.min(18, window.innerWidth * .01));
-  const screenHeight = height - 2 * appPadding;
-  const headerHeight = Math.max(122, Math.min(162, height * .14));
-  const slideContentHeight = screenHeight - headerHeight - height * .0695 - 2;
-  const fontSize = Math.max(14, Math.min(window.innerWidth * .0115, height * .021, 22));
-  const tableHeaderHeight = fontSize * .68 * 1.1 + height * .002 + 1;
-  const matchRowHeight = fontSize * .82 * 1.1 + height * .002 + 1;
-  return Math.max(1, Math.floor((slideContentHeight - tableHeaderHeight) / matchRowHeight));
-}
-
-function beamerGroupCardCapacity() {
-  const columns = window.innerWidth >= 1500 ? 3 : 2;
-  const appPadding = Math.max(10, Math.min(18, window.innerWidth * .01));
-  const headerHeight = Math.max(122, Math.min(162, window.innerHeight * .14));
-  const contentHeight = window.innerHeight - headerHeight - 2 * appPadding - 58;
-  const cardHeight = Math.max(82, Math.min(114, window.innerHeight * .105));
-  return { columns, capacity: columns * Math.max(1, Math.floor(contentHeight / cardHeight)) };
+  // Kapazität für einzeilige Tabellenzeilen bei 1920×1080:
+  // nutzbare Höhe = viewport - Header (120px) - Slide-Padding/Heading (~140px)
+  // pro Zeile ~26px (inkl. Spieltag-Blöcken mit ~30px Header pro Block)
+  const usableHeight = Math.max(360, window.innerHeight - 260);
+  // grob 30 Zeilen plus Puffer für Spieltag-Header
+  return Math.max(8, Math.floor(usableHeight / 30) * 2);
 }
 
 function beamerCompleteBracketBlocks(matches, byes, tournament) {
@@ -1398,7 +1427,6 @@ function beamerCompleteBracketBlocks(matches, byes, tournament) {
 
 function buildBeamerSlides(tournament) {
   const slides = [];
-  const rowsPerSlide = beamerRowsPerSlide();
   const groupMatches = tournament.matches.filter((match) => match.bracket === "groups");
   if (tournament.system === "roundRobin") {
     const matchdays = new Map();
@@ -1408,15 +1436,14 @@ function buildBeamerSlides(tournament) {
       matchdays.set(match.round, dayMatches);
     }
     const allMatches = [...matchdays].sort(([left], [right]) => left - right);
-    const layoutMode = tournament.beamerLayoutMode ?? "compact";
+    const urlLayout = new URLSearchParams(window.location.search).get("layout");
+    const layoutMode = ["compact", "enlarged", "grid"].includes(urlLayout)
+      ? urlLayout
+      : (tournament.beamerLayoutMode ?? "compact");
     const gridLayout = layoutMode === "grid";
-    const cardLayout = beamerGroupCardCapacity();
-    const matchColumns = gridLayout ? cardLayout.columns : Math.max(1, Math.floor((window.innerWidth * .64 - 50) / 180));
-    const cardHeight = Math.max(108, Math.min(132, window.innerHeight * .14));
-    const cardGap = window.innerWidth * .0035;
-    const usableHeight = window.innerHeight - Math.max(150, window.innerHeight * .18);
-    const matchRows = Math.max(1, Math.floor((usableHeight + cardGap) / (cardHeight + cardGap)));
-    const matchCapacity = gridLayout ? cardLayout.capacity : matchColumns * matchRows;
+    // Kapazität: nutzbare Höhe minus Header (120px), geschätzt ~26px pro einzeilige Zeile
+    const usableHeight = window.innerHeight - 120 - 100;
+    const matchCapacity = Math.max(6, Math.floor(usableHeight / 26) * 2);
     const pages = [];
     let page = [];
     let pageMatchCount = 0;
@@ -1453,11 +1480,11 @@ function buildBeamerSlides(tournament) {
       slides.push({
         title,
         content: gridLayout
-          ? `<div class="beamer-grid-match-slide">${beamerRoundRobinMatchCards(pageMatches, matchColumns)}</div>`
+          ? `<div class="beamer-grid-match-slide">${beamerRoundRobinMatchCards(pageMatches)}</div>`
           : `<div class="beamer-columns beamer-league-layout">
-              <section class="beamer-fixtures"><h3>Spiele auf einen Blick</h3>${beamerRoundRobinMatchCards(pageMatches)}</section>
               <aside class="beamer-standings"><h3>${tournament.complete ? "Abschlusstabelle" : "Aktuelle Ligatabelle"}</h3>
                 ${beamerStandingTable(tournament.standings, true, null, true)}</aside>
+              <section class="beamer-fixtures"><h3>Spiele auf einen Blick</h3>${beamerRoundRobinMatchCards(pageMatches)}</section>
             </div>`
       });
     }
@@ -1469,11 +1496,15 @@ function buildBeamerSlides(tournament) {
     }
   }
   if (tournament.system === "worldCup") {
-    const layoutMode = tournament.beamerLayoutMode ?? "compact";
-    const groupsPerSlide = layoutMode === "enlarged" ? 2 : 4;
+    // Layout-Modus: Backend-Wert mit Fallback 'compact'; URL-Parameter ?layout=... überschreibt zum Testen
+    const urlLayout = new URLSearchParams(window.location.search).get("layout");
+    const layoutMode = ["compact", "enlarged", "grid"].includes(urlLayout)
+      ? urlLayout
+      : (tournament.beamerLayoutMode ?? "compact");
     const groupMatchCapacity = beamerGroupMatchCapacity();
     if (layoutMode === "grid" && tournament.groups.length) {
-      const columns = tournament.groups.length <= 4 ? 2 : 3;
+      // Layout 3a: Tabellen-Matrix (2 Gruppen → 2×1, 4 Gruppen → 2×2, 5–6 Gruppen → 3×2)
+      const columns = tournament.groups.length <= 2 ? 2 : tournament.groups.length <= 4 ? 2 : 3;
       slides.push({
         title: "Gruppentabellen",
         content: `<div class="beamer-group-grid" style="--beamer-group-columns:${columns}">
@@ -1483,24 +1514,26 @@ function buildBeamerSlides(tournament) {
           </section>`).join("")}
         </div>`
       });
-      const { columns: gameColumns, capacity } = beamerGroupCardCapacity();
-      const matches = groupMatches.slice().sort((left, right) => left.number - right.number);
+      // Layout 3b: Spielplan-Slides mit 3 gleich breiten Grids
+      const matches = groupMatches.slice().sort((left, right) => left.round - right.round || left.number - right.number);
+      const perColumn = Math.max(1, Math.floor(matches.length / 3) + (matches.length % 3 ? 1 : 0));
+      const capacity = perColumn * 3;
       for (let offset = 0; offset < matches.length; offset += capacity) {
-        const pageMatches = matches.slice(offset, offset + capacity).map((match) => ({
-          ...match, groupName: `Grp ${beamerGroupLetter(match.groupNumber)}`
-        }));
+        const pageMatches = matches.slice(offset, offset + capacity);
         slides.push({
           title: `Gruppenspiele · ${Math.floor(offset / capacity) + 1}`,
-          content: `<div class="beamer-grid-match-slide">${beamerRoundRobinMatchCards(pageMatches, gameColumns)}</div>`
+          content: `<div class="beamer-grid-match-slide beamer-grid-match-slide-3">${beamerWorldCupMatchCards(pageMatches)}</div>`
         });
       }
     } else {
+      // Layout 1 (compact): 4 Gruppen pro Slide · Layout 2 (enlarged): max. 2 Gruppen pro Slide
+      const groupsPerSlide = layoutMode === "enlarged" ? 2 : 4;
       for (let offset = 0; offset < tournament.groups.length; offset += groupsPerSlide) {
         const groups = tournament.groups.slice(offset, offset + groupsPerSlide);
         const groupNumbers = new Set(groups.map((group) => group.groupNumber));
         const matches = groupMatches
           .filter((match) => groupNumbers.has(match.groupNumber))
-          .sort((left, right) => left.number - right.number);
+          .sort((left, right) => left.round - right.round || left.number - right.number);
         const pageCount = Math.max(1, Math.ceil(matches.length / groupMatchCapacity));
         for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
           const pageMatches = matches.slice(pageIndex * groupMatchCapacity, (pageIndex + 1) * groupMatchCapacity);
@@ -1509,13 +1542,13 @@ function buildBeamerSlides(tournament) {
             : "";
           slides.push({
             title: `Gruppenphase · Tabellen & alle Spiele${segment}`,
-            content: `<div class="beamer-worldcup-groups-layout">
+            content: `<div class="beamer-worldcup-groups-layout${layoutMode === "enlarged" ? " beamer-enlarged" : ""}">
               <aside class="beamer-group-standings" aria-label="Gruppentabellen">
                 ${groups.map((group) => `<section><h3>Grp ${beamerGroupLetter(group.groupNumber)}</h3>
                   ${beamerStandingTable(group.standings, true, null, true, tournament.qualifiersPerGroup ?? 2)}</section>`).join("")}
               </aside>
               <section class="beamer-group-all-matches">
-                ${beamerMatches(pageMatches, true, "Grp")}
+                ${beamerWorldCupMatchCards(pageMatches)}
               </section>
             </div>`
           });
@@ -1654,6 +1687,16 @@ async function renderBeamer() {
   const publicView = window.location.pathname.startsWith("/turnier/");
   const token = window.location.pathname.match(/^\/turnier\/([^/]+)\/beamer\/?$/)?.[1];
   const privateId = window.location.pathname.match(/^\/turnier-intern\/([^/]+)\/beamer\/?$/)?.[1];
+  
+  // Layout-Modus aus URL-Parameter lesen (für Testing: ?layout=compact|enlarged|grid)
+  const urlParams = new URLSearchParams(window.location.search);
+  const layoutFromUrl = urlParams.get('layout');
+  if (layoutFromUrl && ['compact', 'enlarged', 'grid'].includes(layoutFromUrl)) {
+    document.documentElement.classList.add('beamer-theme');
+    if (layoutFromUrl !== 'compact') {
+      document.documentElement.setAttribute('data-beamer-layout', layoutFromUrl);
+    }
+  }
   const fetchData = async () => {
     const endpoint = publicView
       ? `/api/public/tournaments/${encodeURIComponent(token)}`
