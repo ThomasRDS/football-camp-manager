@@ -1,274 +1,170 @@
-# TeamCamp – Umsetzungsplan v2 (inkl. neuer Forderungen)
-
-Stand: Analyse von [`src/application.ts`](../src/application.ts), [`public/app.js`](../public/app.js), [`public/styles.css`](../public/styles.css), [`public/index.html`](../public/index.html) und [`README.md`](../README.md).
-
-## Ausgangslage (Kurzbewertung)
-
-TeamCamp ist funktional sehr weit entwickelt. Die drei Baustellen:
-
-| Bereich | Befund |
-|---|---|
-| Code-Struktur | [`src/application.ts`](../src/application.ts) hat **7.222 Zeilen**; [`public/app.js`](../public/app.js) ist ein Monolith mit mind. 14 großen Render-Funktionen |
-| Konsistenz | Camp-Turniere und eigenständige Turniere haben unterschiedlichen Reifegrad (Turnierbaum vs. Tabelle, Schedule-Editor fehlt bei Standalone) |
-| UX-Mängel (vom Nutzer konkret benannt) | Teilnehmerliste zu breit, Zahlung im falschen Kontext, Beamer-Layout starr, Formular-oben-Mobile-Problem, Login-Falle, Geschwister-Anmeldung, Stundenplan-Offset-Bug, veraltete Camp-Daten nach Save |
-
-## Roadmap-Übersicht
-
-```mermaid
-graph TD
-    A[Phase 1: Schnelle UX-Fixes und Bugs] --> B[Phase 2: Struktur refactoring]
-    B --> C[Phase 3: Feature-Erweiterungen]
-    C --> D[Phase 4: Betrieb und Monitoring]
-
-    A --- A1[Login-Navigation und Dashboard-URLs]
-    A --- A2[Camp-Daten Refresh nach Save]
-    A --- A3[Stundenplan-Raster-Offset]
-    A --- A4[Galerie-Reload-Hinweis]
-    A --- A5[Beamer Pause und Live-Badge]
-    A --- A6[Neue-Person-Button im Camp]
-
-    B --- B1[Bugfixes und Struktur parallel]
-    B --- B2[Modul-Splitting Backend]
-    B --- B3[Frontend-Module]
-
-    C --- C1[Teilnehmerliste kompakt und Modal-Pattern]
-    C --- C2[Zahlung in Modal und Finanzen]
-    C --- C3[Mobile Reihenfolge Formular hinter Neu]
-    C --- C4[Standalone-Turniere an Camp-Turniere angleichen]
-    C --- C5[Beamer dynamisches Spieldesign]
-    C --- C6[Geschwister-Anmeldung]
-
-    D --- D1[Tests ausbauen]
-    D --- D2[Health und Backups]
-```
-
----
-
-## Phase 1 – Schnelle UX-Fixes & Bugs (hoher Impact, geringer Aufwand)
-
-### 1.1 Login-Navigation reparieren (`renderLogin` / `hashchange`)
-
-**Problem:** Klick auf „Anmelden" setzt via `preventDefault()` nicht einmal den Hash auf `#login`. Der `hashchange`-Listener fängt nur `window.location.hash === "#login"` ab – beim Browser-Zurück von `#login` nach `""` passiert nichts, man bleibt in der Login-Seite hängen.
-
-**Fix:**
-- In `renderLogin()` einen „Zurück zur Startseite"-Button einfügen.
-- Im `hashchange`-Listener den leeren Hash explizit behandeln und auf die Startseite rendern.
-- Sicherstellen dass `a[href="#login"]` den Hash korrekt setzt oder direkt `navigateAppRoute("login")` aufruft.
-
-### 1.2 „Zum Dashboard"-Button in Benutzerverwaltung (URL-Update)
-
-**Problem:** `#users-dashboard` und `#nav-password` rufen `renderDashboard` / `renderPasswordForm` direkt auf, ohne `navigateAppRoute()` → bei Reload landet man wieder auf `#users`.
-
-**Fix:** Nach jedem dieser Handler `navigateAppRoute("dashboard")` bzw. den passenden Route-Namen aufrufen, damit die URL synchron bleibt.
-
-### 1.3 Camp-Daten nach Bearbeiten/Logo-Upload neu laden (`renderCampForm` / `uploadLogo`)
-
-**Problem:** Nach `PUT /api/camps/:id` oder Logo-Upload wird `renderCampHome()` / `navigateCampModule()` aufgerufen, aber das globale `camps`-Array bleibt veraltet → alter Titel, alte Zeiten, altes Logo sichtbar bis F5.
-
-**Fix:** Nach erfolgreichem Speichern/Upload in beiden Flows:
-```javascript
-camps = (await api("/api/camps")).camps;
-```
-ausführen, bevor das UI neu gerendert wird.
-
-### 1.4 Stundenplan-Raster-Offset (`renderSchoolSchedule` / `styles.css`)
-
-**Problem:** Bei Camp-Start 08:30 zeichnet das `repeating-linear-gradient`-Hintergrundraster Linien im 60-Minuten-Takt ab 08:30, während `hourLabels` bei 09:00, 10:00 beschriftet → Linien und Labels laufen auseinander.
-
-**Fix:**
-- `background-position-y` dynamisch setzen: `-(start % 60) / 60 * stundenhöhe`.
-- Termine **vor** dem Camp-Start müssen weiterhin dargestellt werden (als Sonderfall behandeln – möglicherweise eigener Abschnitt „Außerhalb der Kernzeit" oben im Raster).
-
-### 1.5 Galerie-Upload nach Page-Reload (`?gallery-upload=...#<token>`)
-
-**Problem:** `history.replaceState(null, "", "/")` räumt den Token sofort aus der URL. versehentliches Neuladen → Upload-Formular weg, QR-Code muss erneut gescannt werden.
-
-**Fix (zwei Optionen, beide umsetzbar):**
-1. **Hinweis-Text** unter dem Upload-Formular: „Für weitere Fotos QR-Code erneut scannen oder Seite nicht neu laden."
-2. **sessionStorage-Fallback:** Token vor dem `replaceState` in `sessionStorage.setItem("gallery-token", ...)` sichern; beim erneuten Laden der Seite prüfen und Formular wiederherstellen. sessionStorage ist tab-spezifisch und wird beim Schließen des Tabs verworfen – sichert den Datenschutz.
-
-### 1.6 Beamer: Pause/Weiter und Live-Badge
-
-**Problem:** Kein Pause-Button für Siegerehrung/Durchsage. `draw()` ersetzt alle 12 Sekunden `appRoot.innerHTML` → Tastaturfokus springt verloren, bei WLAN-Wackler Toast-Fehler every 12s.
-
-**Fix:**
-- **Pause/Weiter-Button** + **Leertaste** als Toggle. Im Pause-Modus wird `draw()` nicht aufgerufen, die aktuelle Anzeige bleibt stehen.
-- **Fehler-Badge statt Toast:** Klein „Live / Aktualisiert um HH:MM"-Badge im Beamer-Footer. Bei Fehler: Badge wird rot „Verbindung unterbrochen – neuer Versuch in 12s", kein Toast-Spam. Fokus-Verlust durch `innerHTML`-Ersetzung vermeiden durch gezieltes Update nur des Datenbereichs (Selector-basiert statt komplett neu rendern) oder Fokus nach `draw()` auf den Beamer-Container zurücksetzen.
-
-### 1.7 „Neue Person anlegen" im Camp (fehlender Button)
-
-**Problem:** In `renderCampRegistrations` liegt `#new-from-camp` innerhalb des `available.length ? ... : ...`-Blocks. Bei leerem Pool oder wenn alle Pool-Personen bereits angemeldet sind, gibt es den Button nicht.
-
-**Fix:**
-- `#new-from-camp` aus dem Bedingungsblock herausziehen und immer anzeigen (als eigenständige Aktion unter/über der Liste).
-- In `renderParticipantForm(null, returnToCamp)`: `#cancel` soll bei `returnToCamp` dorthin zurücknavigieren statt immer `renderParticipants()` aufzurufen.
-- Nach dem Anlegen aus dem Camp-Kontext: neu angelegte Person automatisch im Dropdown auswählen und den Anmelde-Dropdown-Refresh triggern (optional: direkt den Anmeldedialog für diese Person öffnen).
-
----
-
-## Phase 2 – Struktur-Refactoring (technische Schulden)
-
-### 2.1 Backend: `src/application.ts` in Module aufteilen
-
-Zielstruktur:
-
-```mermaid
-graph LR
-    app[src/application.ts als Composition Root] --> auth[modules/auth.ts]
-    app --> camps[modules/camps.ts]
-    app --> participants[modules/participants.ts]
-    app --> attendance[modules/attendance.ts]
-    app --> tournaments[modules/tournaments.ts]
-    app --> finances[modules/finances.ts]
-    app --> media[modules/media.ts]
-    app --> newsletter[modules/newsletter.ts]
-    app --> pdf[modules/reports-pdf.ts]
-    app --> dbmod[modules/db-schema.ts]
-```
-
-Schritte: Zod-Schemas pro Domain extrahieren, Router als `express.Router()`, PDF nach `reports-pdf.ts`, `application.ts` bleibt Composition Root. Nach jedem Teil-Schritt `npm test`.
-
-### 2.2 Frontend: `public/app.js` in ES-Module aufteilen
-
-Aufteilen in `api.js`, `state.js`, `views/*.js` (camps, tournaments, attendance, participants, finances, media, users). Nativer Browser-ES-Import (`<script type="module">`) – kein Build-System nötig.
-
-### 2.3 Tests ausbauen
-
-- API-Integrationstests mit `supertest` (bereits vorhanden) für Kernrouten.
-- E2E-Grundablauf mit Playwright.
-
-### 1.8 Öffentliche Galerie: Download, Startbild und Diashow-Steuerung
-
-**Problem:** Die öffentliche Galerie zeigt Bilder nur zur Ansicht, ohne Download-Möglichkeit. Die Diashow startet aktuell manuell über den Button „Diashow starten", aber es gibt keinen bewusst gewählten Startbild – beim Laden wird immer `images[0]` angezeigt. Wer die Seite für eine Vorführung vorbereitet, kann nicht gezielt ein bestimmtes Bild als Startbild setzen.
-
-**Fix (drei Teilpunkte):**
-1. **Download-Button in öffentlicher Ansicht:** Unter jedem angezeigten Bild (oder im Lightbox/Feature-Bereich) einen Button „Bild herunterladen" einfügen, der das Originalbild über `<a download>` oder `fetch()` + `URL.createObjectURL()` bereitstellt. Bei kleinen Bildern (unter ~2 MB) direkt als Link; bei großen über Fetch mit Blob-Download, damit der Browser nicht navigiert.
-2. **Zufallsbild als Startbild statt immer `images[0]`:** Beim Laden der öffentlichen Galerie wird ein zufälliges Bild ausgewählt (oder das erste, falls nur eines existiert) und sofort als Startbild angezeigt – aber die Diashow startet **nicht automatisch**. Nur der Startbild-Anzeigemodus ändert sich.
-3. **Diashow bewusst wählbar:**
-   - Der Button „Diashow starten" bleibt, aber es wird zusätzlich eine **Auswahlmöglichkeit** für den Startpunkt der Diashow eingebaut: Ein Klick auf ein Thumbnail (oder ein „Hier starten"-Button im Feature-Bereich) setzt den Startindex und startet die Diashow ab diesem Bild.
-   - Alternativ: Dropdown „Diashow starten ab: [Bild 1] [Bild 2] …" oder direkter Klick auf ein beliebiges Thumbnail, das dann als Startbild dient und die Diashow startet.
-   - Die bestehende Zufallsmodus-Checkbox bleibt erhalten.
-
-**Code-Verortung:** [`public/app.js`](../public/app.js) `renderPublicGallery` ab Zeile 854; Thumbnails ab Zeile 878, Diashow-Logik ab Zeile 888.
-
----
-
-## Phase 3 – Feature-Erweiterungen & UX-Patterns
-
-### 3.1 Teilnehmerliste kompakt machen (`renderParticipants`)
-
-**Forderungen:**
-- Kleinere Darstellung in der Breite
-- Abfrage/Umschalter für **Anzeige-Spalten** (Nutzer wählt welche Spalten sichtbar sind)
-
-**Umsetzung (entschlossen: nur Presets):**
-- **Drei feste Presets** als Umschalter über der Tabelle: „Kompakt" / „Standard" / „Ausführlich".
-  - *Kompakt:* Name, Geburtsdatum, Mitgliedschaft, Zahlung, Trikotgröße, Position
-  - *Standard:* Kompakt + Telefon, E-Mail, Adresse, Skill, Abzeichen
-  - *Ausführlich:* Standard + Notfallkontakt, Allergien, Essenshinweise, Hinweise
-- Auswahl in `localStorage` speichern (`teamcamp-participant-preset`), Standard = Standard.
-- Kritische Spalten (Name, Geburtsdatum, Camp-Zugehörigkeit, Zahlung) sind in jedem Preset immer sichtbar.
-- Kompaktere Tabellenzellen: weniger Padding, kürzere Spaltenbreiten pro Preset.
-
-### 3.2 Teilnehmer-Modal für „Ändern" und „Bezahlen"
-
-**Forderungen:**
-- Kleine Buttons pro Teilnehmer: „Ändern" und „Bezahlen"
-- Öffnendes Modal statt Inline-Formular oder Seiten-Scroll
-- **Zahlung raus aus der Teilnehmer-Übersicht** → Buttons entfernen
-- Zahlungsfunktion stattdessen in der **Finanz-Übersicht** des Camps verorten
-
-**Umsetzung:**
-- In `renderParticipants`: pro Teilnehmer-Zeile zwei Icon-Buttons einfügen (Stift für Ändern, Geld-Symbol für Bezahlen – aber nur in der Finanzansicht).
-- `<dialog>`-Overlay für Bearbeitungs-Modal (statt Scroll zum Formular): behält Scroll-Position auf langen Listen.
-- Bearbeitung: `renderParticipantForm(person)`-Inhalt in Modal laden statt seitlich.
-- Bezahlen: Button nur in der Camp-Finanzansicht (`renderCampFinances`) bei jedem offenen Beitrag einfügen, der dann das Zahlungs-Modal öffnet. In der Teilnehmer-Übersicht entfallen die Zahlungs-Buttons komplett.
-
-### 3.3 Einheitliches `<dialog>`-Edit-Pattern
-
-**Problem:** Finanzen & Training scrollen zum Formular oben; Abzeichen & Anmeldungen öffnen Editor unter der Tabelle. Inkonsistent und auf langen Listen verloren.
-
-**Fix:** Globales `<dialog>`-Modal-Pattern einführen:
-- `openEditDialog(contentHtml, onSubmit)` als Utility-Funktion.
-- Alle Bearbeitungs-Flows (Teilnehmer, Buchungen, Trainungsressourcen, Abzeichen, Anmeldungen) nutzen dieses Modal.
-- Scroll-Position bleibt erhalten, kein „Wo bin ich jetzt?"-Verlust.
-
-### 3.4 Mobile-Reihenfolge: Arbeitsliste zuerst, Formular versteckt
-
-**Betroffene Bereiche:** `renderCampFinances`, `renderCampBadges`, `renderTrainingResources`, `renderStandaloneTournaments`
-
-**Fix:**
-- Erstellungsformular hinter Button „+ Neu" oder eingeklapptes `<details>` verstecken – exakt wie bei `#public-registration-toggle` auf der Startseite.
-- Mobil: Liste ist sofort sichtbar; Formular klappt bei Bedarf auf.
-- Desktop: kann weiterhin beides zeigen (Responsive-Decision).
-
-### 3.5 Standalone-Turniere an Camp-Turniere angleichen
-
-**Problem:** Camp-Turniere haben SVG-Turnierbaum (`renderKnockoutBracket` / `renderDoubleEliminationBracket`) und `renderTournamentScheduleEditor`. Eigenständige Turniere zeigen K.-o.-Spiele nur als Tabelle (`renderStandaloneMatches`) und haben keinen nachträglichen Zeitplan-Editor.
-
-**Fix (entschlossen: Umschalter Tabelle/Baum):**
-- Bestehende `renderStandaloneMatches` beibehalten, zusätzlich Bracket-Ansicht via `renderKnockoutBracket` / `renderDoubleEliminationBracket` einbinden.
-- **Umschalter „Tabelle / Turnierbaum"** über der Ansicht (wie bei anderen Listenansichten), Präferenz in `localStorage`.
-- `renderTournamentScheduleEditor` auch für eigenständige Turniere verfügbar machen (die Funktion ist camp-unabhängig nutzbar, wenn Tournament-Datenstruktur identisch ist).
-- Ziel: identische User-Experience für beide Turnier-Typen.
-
-### 3.6 Beamer dynamisches Spieldesign
-
-**Problem:** Beamer zeigt immer nur einen Spieltag; bei wenigen Spielen bleibt viel Bildschirmplatz ungenutzt.
-
-**Fix (entschlossen: rein automatisch):**
-- Dynamische Spaltenanzahl berechnen: `Math.max(1, Math.floor(screenWidth / minMatchCardWidth))`.
-- So viele Spieltage nebeneinander anzeigen wie reinpassen, erst dann automatisch zur nächsten Seite blättern (keine manuelle Bedienung nötig).
-- Reagiert auf Fenstergröße (`ResizeObserver` oder `resize`-Listener) und Spieleanzahl.
-- Bestehende Auto-Rotation (alle 20 Sekunden) bleibt, aber jetzt pro „Seite" (Spieltag-Gruppe) statt pro einzelnem Spieltag.
-- **Kein manueller Paginierungs-Button** – das Layout passt sich automatisch an; nur die Pause/Weiter-Funktion aus Phase 1.6 unterbricht die Rotation.
-
-### 3.7 Geschwister-Anmeldung erleichtern
-
-**Problem:** Eltern mit mehreren Kindern müssen im öffentlichen Formular jedes Mal alle Kontaktdaten neu eingeben.
-
-**Fix (entschlossen: nur Browsersitzung):**
-- Nach dem Absenden der ersten Anmeldung: Success-Message mit Button **„Weiteres Kind mit denselben Kontaktdaten anmelden"**.
-- Klick füllt Sorgeberechtigten-, Notfall-, Adress- und Einwilligungs-Felder mit den letzten Werten vor, nur Kind-spezifische Felder (Name, Geburtsdatum, Trikotgröße, Position, etc.) bleiben leer.
-- Kontaktdaten werden für die Dauer der Browsersitzung in `sessionStorage` Vormerkt (Tab-spezifisch, beim Schließen des Tabs verworfen – DSGVO-konform, keine dauerhafte Persistenz).
-- Beim nächsten Tab-Wechsel oder Neuladen in derselben Sitzung werden die Kontaktdaten aus `sessionStorage` wiederhergestellt.
-
----
-
-## Phase 4 – Betrieb, Qualität & Monitoring
-
-### 4.1 Health- und Readiness-Endpoint
-
-- `GET /healthz` (Prozess), `GET /readyz` (DB erreichbar) für Cloudflare-Tunnel-/Uptime-Monitoring.
-
-### 4.2 Automatische Backups
-
-- Geplanter Job: `VACUUM INTO` für SQLite + Upload-Ordner-Kopie, tägliche Sicherung mit Aufbewahrungsregel (7 Tage / 4 Wochen).
-- Optional: Admin-UI-Button „Jetzt sichern" mit Download.
-
-### 4.3 Outbox-Monitoring & strukturierte Logs
-
-- Badge im Dashboard mit Anzahl fehlgeschlagener Versandversuche.
-- Request-ID pro Anfrage für Fehlersuche im Container.
-
----
-
-## Empfohlene Umsetzung
-
-```mermaid
-graph LR
-    P1[Phase 1: 7 Fixes] --> P2[Phase 2: Refactoring]
-    P2 --> P3[Phase 3: 7 Features]
-    P3 --> P4[Phase 4: Betrieb]
-```
-
-**Begründung:** Phase 1 sind allesamt isolierte, kleinere Fixes mit hohem Nutzer-Nutzen und geringem Risiko – sie können sofort umgesetzt werden und verbessern die App direkt. Phase 2 bereitet die Codebasis vor, damit Phase 3-Features nicht auf einem instabilen Fundament bauen.
-
-## Getroffene Entscheidungen
-
-| # | Frage | Entscheidung | Auswirkung |
-|---|---|---|---|
-| 1 | Spaltenauswahl Teilnehmer | **Nur Presets** (Kompakt/Standard/Ausführlich) | 3.1 – einfacher, weniger UI-Komplexität |
-| 2 | Beamer-Paginierung | **Automatisch** nach Resize | 3.6 – kein manueller Paginierungs-Button |
-| 3 | Geschwister-Daten | **Nur Browsersitzung** (sessionStorage) | 3.7 – DSGVO-konform, keine dauerhafte Persistenz |
-| 4 | Standalone-Turnier-Baum | **Umschalter Tabelle/Baum** | 3.5 – bestehende Tabelle bleibt, Baum als Alternative |
+# TeamCamp – Umsetzungsplan (Feinschliff nach Feedback)
+
+## Punkt 1 – Auto-Aufklappen der Camp-Karte (rückgängig machbar)
+**Annahme:** „Rückgängig machen" heißt: Der Nutzer kann die Karte wieder einklappen und die Entscheidung
+überlebt einen Reload (kein dauerhafter Zustand, der allesfuture überschreibt).
+
+- `public/app.js` → `renderPublicHome()`: `<details class="card public-camp-card" ...>` erhält das
+  `open`-Attribut **nur**, wenn `result.camps.length === 1`.
+- Zusätzlich: Klick auf `<summary>` toggelt `open` (Native-Browser-Verhalten) → Nutzer kann jederzeit
+  wieder einklappen.
+- Optional (Vorschlag): `sessionStorage`-Schlüssel `teamcamp-camp-expanded` merkt sich, ob der Nutzer
+  die Karte manuell geöffnet/geschlossen hat; beim erneuten Rendern wird dieser Zustand wiederhergestellt.
+  Nur bei `camps.length === 1` aktiv.
+- Keine Änderungen an DB oder API nötig.
+
+## Punkt 2 – Warteliste mit Admin-Kontrolle
+**Annahme:** Wartelisten-Einträge bleiben eigenständig (`status = 'waitlist'` in `registrations`).
+Der Admin entscheidet manuell, wer nachrückt – **keine** automatische Promotion.
+
+- **DB (`src/db.ts`):** CHECK-Constraint `registrations.status` um `'waitlist'` erweitern.
+  Migration analog `migrateTournamentBracketColumns`: Tabellen-Rebuild in Transaktion.
+  Index bleibt gültig (`registrations_active_unique_idx` filtert weiter auf `'registered'`).
+- **API (`src/application.ts`):**
+  - `POST /api/public/registration-requests`: Wenn `campHasCapacity` false → **kein 409**, sondern
+    Registration mit `status = 'waitlist'` anlegen (Eingangsbestätigung als `receipt`).
+    `registration_requests`-Bestätigung bleibt unverändert (Anfrage-Workflow bleibt erhalten).
+  - Neu: `POST /api/camps/:campId/waitlist/promote` (requireAuth, requireCsrf):
+    `{ registrationId }` → prüft Kapazität, setzt `status = 'registered'`, schreibt `participant_logs`,
+    queue-basierte Promotions-Mail. **Admin wählt explizit aus.**
+  - `GET /api/camps/:campId/registrations`: gibt Wartelisten-Status mit zurück (Filter-Feld `status`).
+- **Frontend (`public/app.js`):**
+  - Camp-Anmeldung: Wenn alle Plätze belegt → Formular wechselt sichtbar in Warteliste
+    (Hinweis-Banner + Button „Auf die Warteliste setzen").
+  - Admin „Teilnehmende": Tab/Filter „Warteliste" (Zähler), Spalte „Nachrücken" mit Bestätigungsdialog.
+  - Teilnehmer-Übersicht (`renderParticipants`) zeigt Status-Badge „Warteliste".
+
+## Punkt 3 – Heimatverein & Mannschaft (optional)
+- **DB:** `participants.home_club TEXT NOT NULL DEFAULT ''`, `participants.team TEXT NOT NULL DEFAULT ''`;
+  `registration_requests` analog (für Anfrage-Durchreichung an Admin-Entscheidung).
+- **API:** `participantInput` + `publicRegistrationRequestInput` um optionale Felder erweitern
+  (Zod `.default("")`, max. 120 Zeichen, Trim). CSV-Export-Spalten ergänzen.
+  `registrationApprovalEmail`-Werte um beide Felder erweitern.
+- **Frontend:** Felder im öffentlichen Formular unter „Fußball, Gesundheit und Verpflegung" **als optional**
+  gekennzeichnet (`(optional)`-Suffix im Label), `placeholder` und `title`-Tooltip:
+  - Heimatverein: `placeholder="z. B. SG Westum/Löhndorf"`
+  - Mannschaft: `placeholder="z. B. C2, E3 oder D1"`, `title="Beispiel: C2, E3 oder D1"`
+  In Teilnehmer-Formular (Admin), Detailansicht, Camp-Teilnehmerliste und CSV-Export aufnehmen.
+- **Nicht** in die Auswertungstabelle (Punkt 4) aufnehmen.
+
+## Punkt 4 – Auswertungs-/Summen-Tabelle
+- `public/app.js`: Wiederverwendbare Funktion `renderSummaryTable(rows, fields)`:
+  - Zählt kategoriale Spalten: `preferredFoot` (links/rechts/beidseitig), `shirtSize`, `position`,
+    `isMemberAtRegistration`, `paymentStatus`, `bestBadgeLevel`, `skill` (Histogramm optional).
+  - **Nicht** `homeClub`/`team` (wie gewünscht).
+  - Reagiert auf `visibleRegistrations()` (Suche/Filter/Sortierung) → passt sich dynamisch an.
+  - Wird unter der Teilnehmenden-Tabelle in `renderCampRegistrations` und der globalen
+    Teilnehmer-Übersicht (`renderParticipants`) gerendert.
+- `public/styles.css`: `.summary-table`-Stil (kleine Zellen, horizontales Scroll auf Mobile).
+
+## Punkt 5 – Zahlungsbestätigungsmail + Teilnehmer-Historie
+**Annahme:** Wie alle anderen Vorlagen auch im Admin-Bereich (E-Mail-Verwaltung) bearbeitbar.
+
+- **`src/email-templates.ts`:** `RegistrationEmailType` um `'payment'` erweitern; Default-Vorlage
+  `payment` (Betreff „Zahlungseingang bestätigt: {{campTitle}}", Platzhalter wie `approved`);
+  `registrationEmailPlaceholders.payment`.
+- **DB:** CHECK-Constraint `registration_email_templates.email_type` um `'payment'` erweitern
+  (Tabellen-Rebuild-Migration); `registration_email_outbox.email_type` CHECK um `'payment'` erweitern.
+- **API:** `PATCH /api/registrations/:id/payment` (`paid: true`):
+  - Zahlung status setzen, `participant_logs`-Eintrag („Zahlungseingang bestätigt & E-Mail versendet",
+    Detail enthält Admin-ID), Mail via Queue (Punkt 6) einreihen.
+  - `PUT /api/registrations/:id` (Payment-Status-Wechsel im Editor) similarly.
+  - Response enthält `confirmationSent`-Flag für UI-Feedback.
+- **Frontend:** Nach Klick auf „Bezahlt" → Toast/Notice „Zahlung verbucht, Bestätigungsmail in Versand".
+  Admin-Seite „E-Mail-Verwaltung": neue Vorlage „Zahlungsbestätigung" (Markdown editierbar wie
+  `approved`/`rejected`).
+
+## Punkt 6 – E-Mail-Queue + sv-westum.de
+- **DB (`src/db.ts`):** Neue Tabelle `email_queue`:
+  ```sql
+  CREATE TABLE IF NOT EXISTS email_queue (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,           -- 'registration_receipt' | 'registration_decision' | 'payment' | 'waitlist_promoted' | 'newsletter' | ...
+    recipient TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    html_body TEXT NOT NULL DEFAULT '',
+    inline_logo BLOB,
+    inline_logo_content_type TEXT,
+    attachments_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_retry_at TEXT,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    sent_at TEXT
+  );
+  ```
+- **Neues Modul `src/email-queue.ts`:**
+  - `enqueueEmail(db, {...})` – schreibt in `email_queue`.
+  - `processEmailQueue(db, mailer, options)` – Worker-Schleife: holt `pending` mit
+    `next_retry_at <= now`, markiert `processing` (per `updated_at`-Timeout wie im Existing-Code),
+    sendet via `mailer`, setzt `sent` oder `failed` + Backoff.
+  - **Backoff:** Versuche 1–5: 5 min, 15 min, 60 min, 4 h, 24 h; danach `failed` (manuell retrybar).
+  - Start im `src/server.ts` nach `app.listen` (setInterval ~30 s + sofortiger Lauf).
+- **Integration:** `enqueueRegistrationEmail` schreibt zusätzlich in `email_queue` (bestehende
+  `registration_email_outbox` bleibt für Retry-UI-Kompatibilität). Newsletter-Opt-in ebenfalls queue-basiert.
+- **SMTP-Adresse:** `.env.example` um `CAMPS_SMTP_FROM=ferienfreizeit@sv-westum.de`-Hinweis ergänzen;
+  Host `smtp.sv-westum.de` (oder wie vom Hoster vorgegeben). Konfiguration bleibt über Env-Variablen.
+- **Basis-URL:** `getPublicBaseUrl(options.publicUrl)` liest `CAMPS_PUBLIC_URL` **pro Request** aus
+  `process.env` → funktioniert bei Hoster-Wechsel, solange die Variable aktualisiert wird.
+  Kein hartes Einbacken. Bestehende `CAMPS_PUBLIC_URL`-Mechanik beibehalten.
+
+## Punkt 7 – Galerie-Passwortschutz / PIN
+- **DB:** `camp_gallery_settings` um `access_code TEXT NOT NULL DEFAULT ''` und
+  `access_enabled INTEGER NOT NULL DEFAULT 0 CHECK (access_enabled IN (0, 1))` erweitern.
+  **Keine Komplexitätsregeln** – auch `2026` (4-stellig) oder kürzer erlaubt.
+- **Session:** `SessionData` um `galleryAccess?: Record<string, true>` erweitern
+  (freigeschaltete Camp-IDs, Session/Cookie-basiert, `maxAge` wie bestehende Session 8 h).
+- **API (`src/application.ts`):**
+  - `PUT /api/camps/:campId/gallery/settings`: Felder `accessEnabled`, `accessCode`
+    (Zod: `z.string().max(20).default("")`, bei `accessEnabled === true` non-empty required).
+  - `GET /api/camps/:campId/gallery` (öffentlich): Wenn `access_enabled = 1` und Session ohne
+    Freischaltung → `{ camp, images: [], locked: true }` (keine Bild-URLs Preisgabe).
+  - Neu: `POST /api/public/camps/:campId/gallery/unlock`: `{ code }` → timing-safe-Vergleich
+    (analog `tokensMatch`), bei Erfolg `session.galleryAccess[campId] = true`.
+  - `GET /api/public/camps/:campId/gallery/:imageId`: Bei aktivem Schutz + ohne Freischaltung → 403.
+  - Bestehender Gast-Upload-Link bleibt von diesem Schutz unabhängig (anderer Mechanismus).
+- **Admin-Frontend:** In `renderCampGallery` „Galerie-Freigaben"-Formular: Checkbox
+  „Passwortschutz für öffentliche Galerie aktivieren" + Eingabefeld „Zugangscode/PIN"
+  (kein Komplexitäts-Hinweis).
+- **Öffentliches Frontend:** `renderPublicGallery` zeigt bei `locked: true` schlichtes
+  Code-Eingabe-Formular; nach Erfolg Gallery neu laden.
+
+## Deine Ideen – eingearbeitet
+- **Warteliste-Mails:** Neue Vorlage `waitlist_promoted` in `email-templates.ts` + Template-CHECK
+  erweitert. Admin kann sie in der E-Mail-Verwaltung bearbeiten. Promotions-Mail wird nur versendet,
+  wenn der Admin einen Nachrücker **manuell** auswählt.
+- **Auswertung überall:** Summen-Tabelle in `renderParticipants` (globale Teilnehmer-Übersicht) und
+  `renderCampRegistrations` (Camp-Teilnehmende). Keine Zählung von Heimatverein/Mannschaft.
+
+## Confirmierte Entscheidungen (Stand Feedback)
+- a) Wartelisten-Anmeldung aus dem öffentlichen Formular wird **direkt als `waitlist`-Registration
+  gespeichert** (ohne Admin-Freigabe), mit Eingangsbestätigung per E-Mail.
+- b) Zahlungsmail wird bei **beiden Wegen** gesendet (expliziter „Zahlung eingegangen"-Button und
+  Statuswechsel im Bearbeiten-Editor), aber **nur bei echtem open→paid-Wechsel**.
+- Punkt 1 bleibt als Nutzer-Toggle umgesetzt (einklappbar + Reload merkt Zustand), keine separate
+  Admin-Einstellung.
+
+## Offene Design-Fragen / eigene Ansichten
+1. **Punkt 1 „rückgängig machen":** Habe ich als „Nutzer kann Karte wieder einklappen + Reload merkt
+   sich Zustand" interpretiert. Falls du stattdessen eine Admin-Einstellung („Auto-Aufklappen aus/an")
+   meintest, sag Bescheid.
+2. **Warteliste + Anfrage-Workflow:** Öffentliche Registrierungen laufen aktuell über
+   `registration_requests` (Admin muss freigeben). Wartelisten-Anfragen sollen denselben Weg gehen
+   (d.h. auch Warteliste-Anfragen müssen vom Admin freigegeben werden) oder direkt als
+   `waitlist`-Registration angelegt werden (ohne Admin-Freigabe, aber mit `participant_logs`)?
+   Mein Vorschlag: **Direkt als `waitlist`** (Anfrage-Workflow bleibt für reguläre Plätze),
+   da die Warteliste ohnehin keine Kapazität beansprucht.
+3. **Zahlungsmail-Trigger:** Nur bei `PATCH /payment` (expliziter „Zahlung eingegangen"-Button) oder
+   auch bei `PUT /registrations/:id` wenn der Status im Editor auf „Bezahlt" wechselt?
+   Vorschlag: **Beide**, aber die Mail nur wenn der Status tatsächlich `open → paid` wechselt.
+4. **Base-URL-Frage:** Ja, die Funktionen kommen damit klar. `CAMPS_PUBLIC_URL` wird bei jedem
+   Newsletter/QR-Code-Aufruf neu aus der Umgebung gelesen. Beim Hoster-Wechsel einfach die
+   Umgebungsvariable anpassen, kein Code-Eingriff. QR-Codes, Unsubscribe-Links und öffentliche
+   Galerie-Links funktionieren dann automatisch mit der neuen Basis-URL.
+5. **`email_queue` vs. `registration_email_outbox`:** Beide Systeme coexistieren. Die Outbox bleibt
+   für die bestehende Retry-UI (Anfrage-Entscheidungen), die neue Queue übernimmt alle anderen Mails
+   (Payment, Promotions, Newsletter). Langfristig könnte man konsolidieren, aber das wäre ein
+   separater Refactor.

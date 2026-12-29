@@ -203,6 +203,11 @@ test("camp participant capacity blocks additional manual registrations", async (
     .send({ participantId: participantIds[0] }).expect(201);
   await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
     .send({ participantId: participantIds[1] }).expect(409);
+  const waitlisted = await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
+    .send({ participantId: participantIds[1], waitlist: true }).expect(201);
+  assert.equal(waitlisted.body.waitlisted, true);
+  assert.equal(waitlisted.body.registration.status, "waitlist");
+  db.prepare("UPDATE registrations SET status = 'cancelled' WHERE id = ?").run(waitlisted.body.registration.id);
   const expanded = await agent.put(`/api/camps/${campId}`).set("X-CSRF-Token", token)
     .send({ ...camp.body.camp, maxParticipants: 2 }).expect(200);
   assert.equal(expanded.body.camp.maxParticipants, 2);
@@ -260,9 +265,19 @@ test("public camp capacity hides full camps and blocks requests and approvals", 
   await agent.post(`/api/registration-requests/${requestId}/decision`).set("X-CSRF-Token", token)
     .send({ decision: "approve", participantId: null, preferredFoot: "", favoriteClub: "", isMember: false })
     .expect(409);
-  await request(app).post("/api/public/registration-requests")
-    .send({ ...form, childFirstName: "Weiteres", guardianEmail: "weiteres@example.test" }).expect(409);
-  assert.equal((await request(app).get("/api/public/registration-camps").expect(200)).body.camps.length, 0);
+  const waitlistedRequest = await request(app).post("/api/public/registration-requests")
+    .send({ ...form, childFirstName: "Weiteres", guardianEmail: "weiteres@example.test" }).expect(201);
+  assert.equal(waitlistedRequest.body.waitlisted, true);
+  const waitlistParticipant = db.prepare(`SELECT id FROM participants
+    WHERE email = ? AND first_name = ? AND last_name = ?`)
+    .get("weiteres@example.test", "Weiteres", "Anfrage") as { id: string };
+  const waitlistRegistration = db.prepare(`SELECT status FROM registrations
+    WHERE participant_id = ? AND camp_id = ?`)
+    .get(waitlistParticipant.id, campId) as { status: string };
+  assert.equal(waitlistRegistration.status, "waitlist");
+  const fullCampResponse = await request(app).get("/api/public/registration-camps").expect(200);
+  assert.equal(fullCampResponse.body.camps.length, 1);
+  assert.equal(fullCampResponse.body.camps[0].waitlistMode, true);
   assert.equal((db.prepare("SELECT status FROM registration_requests WHERE id = ?").get(requestId) as { status: string }).status, "pending");
 });
 
@@ -309,6 +324,7 @@ test("public camp registration is reviewed, links matching profiles, and preserv
   assert.equal(registrationCamps.body.available, true);
   assert.equal(registrationCamps.body.camps[0].id, campId);
   assert.equal(registrationCamps.body.camps[0].spotsRemaining, 2);
+  assert.equal(registrationCamps.body.camps[0].waitlistMode, false);
 
   const participantId = randomUUID();
   db.prepare(`INSERT INTO participants
@@ -438,7 +454,10 @@ test("public camp registration is reviewed, links matching profiles, and preserv
   assert.deepEqual(createdParticipant, { isMember: 0, preferredFoot: "rechts", favoriteClub: "FC Neu" });
   assert.equal((db.prepare("SELECT fee_cents FROM registrations WHERE id = ?")
     .get(newProfileDecision.body.registrationId) as { fee_cents: number }).fee_cents, 9000);
-  assert.equal((await request(app).get("/api/public/registration-camps").expect(200)).body.camps.length, 0);
+  const fullCampList = await request(app).get("/api/public/registration-camps").expect(200);
+  assert.equal(fullCampList.body.camps.length, 1);
+  assert.equal(fullCampList.body.camps[0].spotsRemaining, 0);
+  assert.equal(fullCampList.body.camps[0].waitlistMode, true);
 });
 
 test("public newsletter links use the configured public URL, not the Host header", async () => {
@@ -730,7 +749,9 @@ test("camp gallery supports public uploads, moderation, local QR codes, public s
   const campId = created.body.camp.id as string;
   const galleryPath = `/api/camps/${campId}/gallery`;
   let adminGallery = await agent.get(galleryPath).expect(200);
-  assert.deepEqual(adminGallery.body.settings, { isPublic: false, showOnHomepage: false, uploadEnabled: false });
+  assert.deepEqual(adminGallery.body.settings, {
+    isPublic: false, showOnHomepage: false, uploadEnabled: false, accessEnabled: false
+  });
   assert.equal(adminGallery.body.uploadUrl, null);
   await agent.put(`/api/camps/${campId}/gallery/settings`).set("X-CSRF-Token", token).send({
     isPublic: false, showOnHomepage: true, uploadEnabled: false

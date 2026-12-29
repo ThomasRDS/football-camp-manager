@@ -161,6 +161,148 @@ test("standalone schedule endpoint rejects camp tournaments and invalid input", 
     .expect(404);
 });
 
+test("waitlist registrations can be promoted manually by the admin", async () => {
+  await signIn();
+  const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
+    title: "Wartelisten-Camp",
+    location: "Sportplatz",
+    startsOn: "2026-07-01",
+    endsOn: "2026-07-04",
+    memberFee: 50,
+    nonMemberFee: 70,
+    dailyStart: "08:00",
+    dailyEnd: "17:00",
+    isPublic: true,
+    maxParticipants: 1
+  }).expect(201);
+  const campId = camp.body.camp.id as string;
+  const first = await agent.post("/api/participants").set("X-CSRF-Token", token).send({
+    firstName: "Anna", lastName: "Erste", birthDate: "2015-05-10", isMember: true
+  }).expect(201);
+  await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
+    .send({ participantId: first.body.participant.id }).expect(201);
+  const second = await agent.post("/api/participants").set("X-CSRF-Token", token).send({
+    firstName: "Bernd", lastName: "Zweite", birthDate: "2016-05-10", isMember: false
+  }).expect(201);
+  const waitlisted = await agent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", token)
+    .send({ participantId: second.body.participant.id, waitlist: true }).expect(201);
+  assert.equal(waitlisted.body.waitlisted, true);
+  const registrations = await agent.get(`/api/camps/${campId}/registrations`).expect(200);
+  assert.equal(registrations.body.registrations.filter((row: { status: string }) => row.status === "waitlist").length, 1);
+  // Ohne Kapazität wird das Nachrücken abgelehnt.
+  await agent.post(`/api/camps/${campId}/waitlist/promote`).set("X-CSRF-Token", token)
+    .send({ registrationId: waitlisted.body.registration.id }).expect(409);
+  // Nach einer Abmeldung ist ein Platz frei.
+  const firstRegistration = registrations.body.registrations.find((row: { status: string }) => row.status === "registered");
+  await agent.post(`/api/registrations/${firstRegistration.id}/cancel`).set("X-CSRF-Token", token).expect(204);
+  const promoted = await agent.post(`/api/camps/${campId}/waitlist/promote`).set("X-CSRF-Token", token)
+    .send({ registrationId: waitlisted.body.registration.id }).expect(200);
+  assert.equal(promoted.body.promoted, true);
+  const promotedRow = db.prepare("SELECT status FROM registrations WHERE id = ?")
+    .get(waitlisted.body.registration.id) as { status: string };
+  assert.equal(promotedRow.status, "registered");
+  const logs = db.prepare("SELECT event FROM participant_logs WHERE participant_id = ? ORDER BY occurred_at")
+    .all(second.body.participant.id) as { event: string }[];
+  assert.ok(logs.some((log) => log.event === "waitlist_promoted"));
+});
+
+test("payment confirmation queues a mail and logs the payment history", async () => {
+  const sentEmails: { to: string; subject: string }[] = [];
+  process.env.CAMPS_DATA_DIR = directory;
+  const mailerApp = createApplication({
+    db,
+    fileStore: new LocalFileStore(path.join(directory, "uploads")),
+    sessionSecret: "test-session-secret-at-least-32-characters-long",
+    publicUrl: "https://camps.example.test",
+    registrationMailer: {
+      async verify() {},
+      async send(message) { sentEmails.push({ to: message.to, subject: message.subject }); }
+    }
+  });
+  const mailAgent = request.agent(mailerApp);
+  await mailAgent.get("/api/csrf").expect(200);
+  const login = await mailAgent.post("/api/auth/login")
+    .send({ username: "admin", password: "strong-test-password" }).expect(200);
+  const mailToken = login.body.csrfToken as string;
+  const camp = await mailAgent.post("/api/camps").set("X-CSRF-Token", mailToken).send({
+    title: "Zahlungs-Camp",
+    location: "Sportplatz",
+    startsOn: "2026-07-01",
+    endsOn: "2026-07-04",
+    memberFee: 50,
+    nonMemberFee: 70,
+    dailyStart: "08:00",
+    dailyEnd: "17:00",
+    bankTransferEnabled: true,
+    paymentRecipient: "SV Test",
+    paymentIban: "DE89370400440532013000",
+    paymentBic: "COBADEFFXXX",
+    paymentReference: "Test",
+    cashPayment: true
+  }).expect(201);
+  const campId = camp.body.camp.id as string;
+  const participant = await mailAgent.post("/api/participants").set("X-CSRF-Token", mailToken).send({
+    firstName: "Zahl", lastName: "Test", birthDate: "2015-05-10", email: "zahlen@example.test", isMember: true
+  }).expect(201);
+  const registration = await mailAgent.post(`/api/camps/${campId}/registrations`).set("X-CSRF-Token", mailToken)
+    .send({ participantId: participant.body.participant.id }).expect(201);
+  const payment = await mailAgent.patch(`/api/registrations/${registration.body.registration.id}/payment`)
+    .set("X-CSRF-Token", mailToken).send({ paid: true }).expect(200);
+  assert.equal(payment.body.paymentStatus, "paid");
+  assert.equal(payment.body.confirmationSent, true);
+  const queued = db.prepare("SELECT COUNT(*) AS count FROM email_queue WHERE kind = ?")
+    .get("registration-payment") as { count: number };
+  assert.ok(queued.count >= 1, `email_queue should contain a payment mail, got ${queued.count}`);
+  // Kein erneuter Versand, wenn der Status schon bezahlt ist.
+  const repeat = await mailAgent.patch(`/api/registrations/${registration.body.registration.id}/payment`)
+    .set("X-CSRF-Token", mailToken).send({ paid: true }).expect(200);
+  assert.equal(repeat.body.confirmationSent, false);
+  const queuedRows = db.prepare("SELECT kind, recipient, subject, status FROM email_queue")
+    .all() as { kind: string; recipient: string; subject: string; status: string }[];
+  assert.ok(queuedRows.some((row) => row.kind === "registration-payment" && row.recipient === "zahlen@example.test"
+    && /Zahlungseingang bestätigt/.test(row.subject) && row.status === "pending"));
+  assert.equal(sentEmails.filter((mail) => /Zahlungseingang bestätigt/.test(mail.subject)).length, 0);
+  const logs = db.prepare("SELECT event, detail FROM participant_logs WHERE participant_id = ?")
+    .all(participant.body.participant.id) as { event: string; detail: string }[];
+  assert.ok(logs.some((log) => log.event === "payment_received" && log.detail.includes("Zahlungseingang")));
+});
+
+test("public gallery can be protected with a simple PIN code", async () => {
+  await signIn();
+  const camp = await agent.post("/api/camps").set("X-CSRF-Token", token).send({
+    title: "PIN-Camp",
+    location: "Sportplatz",
+    startsOn: "2026-07-01",
+    endsOn: "2026-07-02",
+    memberFee: 10,
+    nonMemberFee: 20,
+    dailyStart: "08:00",
+    dailyEnd: "17:00",
+    isPublic: true
+  }).expect(201);
+  const campId = camp.body.camp.id as string;
+  const saved = await agent.put(`/api/camps/${campId}/gallery/settings`).set("X-CSRF-Token", token).send({
+    isPublic: true, showOnHomepage: false, uploadEnabled: false, accessEnabled: true, accessCode: "2026"
+  }).expect(200);
+  assert.equal(saved.body.settings.accessEnabled, true);
+  const missingCode = await agent.put(`/api/camps/${campId}/gallery/settings`).set("X-CSRF-Token", token).send({
+    isPublic: true, showOnHomepage: false, uploadEnabled: false, accessEnabled: true, accessCode: ""
+  }).expect(400);
+  assert.ok(missingCode.body.error);
+  const visitor = request.agent(app);
+  const locked = await visitor.get(`/api/public/camps/${campId}/gallery`).expect(200);
+  assert.equal(locked.body.locked, true);
+  assert.equal(locked.body.images.length, 0);
+  const wrongCode = await visitor.post(`/api/public/camps/${campId}/gallery/unlock`)
+    .send({ code: "0000" }).expect(403);
+  assert.ok(wrongCode.body.error);
+  const unlocked = await visitor.post(`/api/public/camps/${campId}/gallery/unlock`)
+    .send({ code: "2026" }).expect(200);
+  assert.equal(unlocked.body.unlocked, true);
+  const open = await visitor.get(`/api/public/camps/${campId}/gallery`).expect(200);
+  assert.equal(open.body.locked, false);
+});
+
 test("backup endpoint creates a database snapshot and requires CSRF", async () => {
   await signIn();
   // Ohne CSRF-Token wird die Schreiboperation abgelehnt.

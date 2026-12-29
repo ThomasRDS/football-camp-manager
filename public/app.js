@@ -478,6 +478,11 @@ async function renderPublicHome() {
     api("/api/public/registration-camps")
   ]);
   const publicTournaments = publicTournamentResult.tournaments;
+  const singleCamp = result.camps.length === 1;
+  const savedExpanded = sessionStorage.getItem("teamcamp-camp-expanded");
+  const campOpen = singleCamp
+    ? (savedExpanded === null ? "open" : savedExpanded === "true" ? "open" : "")
+    : "";
   const tournamentsByCamp = new Map();
   for (const tournament of publicTournaments) {
     if (!tournament.campId) continue;
@@ -492,7 +497,7 @@ async function renderPublicHome() {
     <section id="login-area" class="panel form-card" hidden></section>
     <section class="public-list"><h2>Öffentliche Camps</h2>
       ${result.camps.length ? `<div class="grid">${result.camps.map((camp) => `
-        <details class="card public-camp-card">
+        <details class="card public-camp-card" ${campOpen} data-camp-id="${escapeHtml(camp.id)}">
           <summary class="public-camp-summary">
             ${camp.logo_url ? `<img src="${escapeHtml(camp.logo_url)}" alt="" width="80" height="64">` : ""}
             <span class="public-camp-summary-copy"><strong>${escapeHtml(camp.title)}</strong>
@@ -539,8 +544,9 @@ async function renderPublicHome() {
         <div id="public-registration-content" hidden><form id="public-registration-form">
           <div class="form-grid">
             <div class="field full"><label for="request-camp">Bevorstehendes Camp</label><select id="request-camp" name="campId" required>
-              <option value="">Bitte Camp auswählen</option>${registrationInfo.camps.map((camp) => `<option value="${camp.id}" data-shirt-available="${camp.shirtAvailable ? "true" : "false"}">${escapeHtml(camp.title)} · ${date(camp.startsOn)}–${date(camp.endsOn)} · ${escapeHtml(camp.location)} · Mitglied ${money(camp.memberFee)} / Nichtmitglied ${money(camp.nonMemberFee)}${camp.spotsRemaining === null ? "" : ` · noch ${camp.spotsRemaining} ${camp.spotsRemaining === 1 ? "Platz" : "Plätze"}`}</option>`).join("")}
+              <option value="">Bitte Camp auswählen</option>${registrationInfo.camps.map((camp) => `<option value="${camp.id}" data-shirt-available="${camp.shirtAvailable ? "true" : "false"}" data-spots-remaining="${camp.spotsRemaining ?? ""}" data-waitlist-mode="${camp.waitlistMode ? "true" : "false"}">${escapeHtml(camp.title)} · ${date(camp.startsOn)}–${date(camp.endsOn)} · ${escapeHtml(camp.location)} · Mitglied ${money(camp.memberFee)} / Nichtmitglied ${money(camp.nonMemberFee)}${camp.waitlistMode ? " · Warteliste" : camp.spotsRemaining === null ? "" : ` · noch ${camp.spotsRemaining} ${camp.spotsRemaining === 1 ? "Platz" : "Plätze"}`}</option>`).join("")}
             </select></div>
+            <p class="field full waitlist-notice" id="request-waitlist-notice" hidden><strong>Alle Plätze sind belegt.</strong> Deine Anmeldung geht automatisch auf die Warteliste. Das Camp-Team meldet sich, sobald ein Platz frei wird.</p>
                 <h3 class="field full registration-section-heading">Kind</h3>
             <div class="field"><label for="request-child-first-name">Vorname des Kindes</label><input id="request-child-first-name" name="childFirstName" maxlength="80" autocomplete="given-name" required></div>
             <div class="field"><label for="request-child-last-name">Nachname des Kindes</label><input id="request-child-last-name" name="childLastName" maxlength="80" autocomplete="family-name" required></div>
@@ -564,6 +570,8 @@ async function renderPublicHome() {
               <option value="">Keine Angabe</option>${["links", "rechts", "beidseitig"].map((foot) => `<option value="${foot}">${foot[0].toUpperCase()}${foot.slice(1)}</option>`).join("")}
             </select></div>
             <div class="field"><label for="request-favorite-club">Lieblingsverein (optional)</label><input id="request-favorite-club" name="favoriteClub" maxlength="120"></div>
+            <div class="field"><label for="request-home-club">Heimatverein (optional)</label><input id="request-home-club" name="homeClub" maxlength="120" placeholder="z. B. SG Westum/Löhndorf" title="Dein aktueller Verein, z. B. SG Westum/Löhndorf"></div>
+            <div class="field"><label for="request-team">Mannschaft (optional)</label><input id="request-team" name="team" maxlength="120" placeholder="z. B. C2, E3 oder D1" title="Beispiel: C2, E3 oder D1"></div>
             <div class="field"><label for="request-is-member">Mitglied im Verein?</label><select id="request-is-member" name="isMember" required>
               <option value="">Bitte auswählen</option><option value="yes">Ja</option><option value="no">Nein</option>
             </select></div>
@@ -574,7 +582,7 @@ async function renderPublicHome() {
               Ich bin einverstanden, dass meine Angaben einschließlich Allergien und Notfallkontakt in den Bestätigungsmails an die angegebene E-Mail-Adresse übermittelt werden. <a href="/datenschutz.html" target="_blank" rel="noopener noreferrer">Datenschutzhinweise</a>.</label>
           </div>
           <p class="muted">Du erhältst eine Eingangsbestätigung. Nach Prüfung durch das Camp-Team folgt eine Teilnahmebestätigung oder Rückmeldung. Allergie- und Notfallangaben können besonders sensible Informationen enthalten.</p>
-          <div class="form-actions"><button class="button primary" type="submit">Anfrage senden</button></div>
+          <div class="form-actions"><button class="button primary" type="submit" id="request-submit-button">Anfrage senden</button></div>
         </form></div>` : `<p class="empty">${registrationInfo.available ? "Derzeit sind keine Camps für Online-Anfragen freigeschaltet." : "Das Anmeldeportal ist noch nicht für den E-Mail-Versand konfiguriert. Bitte wende dich direkt an den Camp-Veranstalter."}</p>`}
     </section>
     <section class="panel public-registration" id="newsletter-subscription"><h2>Neuigkeiten per E-Mail</h2>
@@ -592,11 +600,20 @@ async function renderPublicHome() {
     window.location.hash = "#login";
     renderLogin();
   });
+  if (singleCamp) {
+    document.querySelectorAll(".public-camp-card").forEach((card) => {
+      card.addEventListener("toggle", () => {
+        sessionStorage.setItem("teamcamp-camp-expanded", String(card.open));
+      });
+    });
+  }
   const registrationContent = document.querySelector("#public-registration-content");
   const registrationToggle = document.querySelector("#public-registration-toggle");
   const registrationCampSelect = document.querySelector("#request-camp");
   const shirtField = document.querySelector("#request-shirt-field");
   const shirtSelect = document.querySelector("#request-shirt-size");
+  const waitlistNotice = document.querySelector("#request-waitlist-notice");
+  const submitButton = document.querySelector("#request-submit-button");
   const updateRegistrationShirtField = () => {
     if (!shirtField || !shirtSelect) return;
     const shirtAvailable = registrationCampSelect?.selectedOptions[0]?.dataset.shirtAvailable === "true";
@@ -605,8 +622,17 @@ async function renderPublicHome() {
     shirtSelect.required = shirtAvailable;
     if (!shirtAvailable) shirtSelect.value = "";
   };
-  registrationCampSelect?.addEventListener("change", updateRegistrationShirtField);
+  const updateRegistrationWaitlistMode = () => {
+    const waitlistMode = registrationCampSelect?.selectedOptions[0]?.dataset.waitlistMode === "true";
+    if (waitlistNotice) waitlistNotice.hidden = !waitlistMode;
+    if (submitButton) submitButton.textContent = waitlistMode ? "Auf die Warteliste setzen" : "Anfrage senden";
+  };
+  registrationCampSelect?.addEventListener("change", () => {
+    updateRegistrationShirtField();
+    updateRegistrationWaitlistMode();
+  });
   updateRegistrationShirtField();
+  updateRegistrationWaitlistMode();
   const toggleRegistrationForm = (campId = "") => {
     if (!registrationContent || !registrationToggle) return;
     registrationContent.hidden = false;
@@ -614,6 +640,7 @@ async function renderPublicHome() {
     registrationToggle.textContent = "Anmeldeformular schließen";
     if (registrationCampSelect && campId) registrationCampSelect.value = campId;
     updateRegistrationShirtField();
+    updateRegistrationWaitlistMode();
     registrationContent.scrollIntoView({ behavior: "smooth", block: "start" });
     if (!campId) registrationCampSelect?.focus({ preventScroll: true });
   };
@@ -661,6 +688,8 @@ async function renderPublicHome() {
       `Lieblingsposition: ${body.position}`,
       `Lieblingsfuß: ${body.preferredFoot || "Keine Angabe"}`,
       `Lieblingsverein: ${body.favoriteClub || "Keine Angabe"}`,
+      `Heimatverein: ${body.homeClub || "Keine Angabe"}`,
+      `Mannschaft: ${body.team || "Keine Angabe"}`,
       `Mitglied im Verein: ${body.isMember ? "Ja" : "Nein"}`,
       `Allergien / Unverträglichkeiten: ${body.allergies || "Keine Angabe"}`,
       `Essenshinweise: ${body.foodNotes || "Keine Angabe"}`,
@@ -684,6 +713,9 @@ async function renderPublicHome() {
         isMember: body.isMember
       }));
       showSiblingContinuePrompt();
+      if (result.waitlisted) {
+        window.setTimeout(() => window.location.reload(), 2500);
+      }
     } catch (error) { showNotice(error.message, true); }
   });
   document.querySelector("#newsletter-subscription-form")?.addEventListener("submit", async (event) => {
@@ -827,9 +859,37 @@ async function renderPublicGallery(campId, uploadToken = "") {
   const endpoint = uploadToken
     ? `/api/public/camps/${encodeURIComponent(campId)}/gallery/upload?token=${encodeURIComponent(uploadToken)}`
     : `/api/public/camps/${encodeURIComponent(campId)}/gallery`;
-  const { camp, images } = await api(endpoint, uploadToken ? {
+  const { camp, images, locked } = await api(endpoint, uploadToken ? {
     headers: { "X-Camp-Upload-Token": uploadToken }
   } : {});
+  if (locked && !uploadToken) {
+    appRoot.innerHTML = `
+      <section class="page-heading"><div><h1>${escapeHtml(camp.title)} · Galerie</h1>
+        <p class="muted">Diese Galerie ist durch einen Zugangscode geschützt.</p></div>
+        <a class="button" href="/">Zur Camp-Übersicht</a></section>
+      <section class="panel form-card gallery-unlock"><h2>Zugangscode eingeben</h2>
+        <form id="gallery-unlock-form"><div class="field"><label for="gallery-unlock-code">Code oder PIN</label>
+          <input id="gallery-unlock-code" name="code" maxlength="20" autocomplete="off" required>
+          <p class="muted">Einfache Codes wie eine 4-stellige PIN sind erlaubt. Nach korrekter Eingabe bleibt der Zugang für diese Browser-Sitzung freigeschaltet.</p></div>
+          <p class="notice" id="gallery-unlock-error" role="alert" hidden></p>
+          <div class="form-actions"><button class="button primary" type="submit">Galerie entsperren</button></div>
+        </form></section>`;
+    document.querySelector("#gallery-unlock-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const errorBox = document.querySelector("#gallery-unlock-error");
+      try {
+        await api(`/api/public/camps/${encodeURIComponent(campId)}/gallery/unlock`, {
+          method: "POST",
+          body: JSON.stringify({ code: new FormData(event.currentTarget).get("code").toString() })
+        });
+        await renderPublicGallery(campId);
+      } catch (error) {
+        errorBox.hidden = false;
+        errorBox.textContent = error.message;
+      }
+    });
+    return;
+  }
   const startIndex = images.length > 1 ? Math.floor(Math.random() * images.length) : 0;
   appRoot.innerHTML = `
     <section class="page-heading"><div><h1>${escapeHtml(camp.title)} · Galerie</h1>
@@ -2635,6 +2695,8 @@ function renderParticipantForm(person = null, returnToCamp = null) {
           <option value="">Keine Angabe</option>${["links", "rechts", "beidseitig"].map((foot) => `<option value="${foot}" ${person?.preferredFoot === foot ? "selected" : ""}>${foot[0].toUpperCase()}${foot.slice(1)}</option>`).join("")}
         </select></div>
         <div class="field"><label for="favoriteClub">Lieblingsverein (optional)</label><input id="favoriteClub" name="favoriteClub" maxlength="120" value="${value("favoriteClub")}"></div>
+        <div class="field"><label for="homeClub">Heimatverein (optional)</label><input id="homeClub" name="homeClub" maxlength="120" placeholder="z. B. SG Westum/Löhndorf" title="Dein aktueller Verein, z. B. SG Westum/Löhndorf" value="${value("homeClub")}"></div>
+        <div class="field"><label for="team">Mannschaft (optional)</label><input id="team" name="team" maxlength="120" placeholder="z. B. C2, E3 oder D1" title="Beispiel: C2, E3 oder D1" value="${value("team")}"></div>
         <div class="field full"><label for="allergies">Allergien</label><textarea id="allergies" name="allergies" maxlength="2000">${value("allergies")}</textarea></div>
         <div class="field full"><label for="foodNotes">Essenshinweise</label><textarea id="foodNotes" name="foodNotes" maxlength="2000">${value("foodNotes")}</textarea></div>
         <div class="field full"><label for="notes">Trainerbeschreibung / Hinweis (optional)</label>
@@ -2669,13 +2731,13 @@ async function renderParticipantDetail(id) {
       <div class="actions"><button class="button" id="edit-person">Bearbeiten</button><button class="button" id="back">Zurück</button></div></section>
     <section class="grid">
       <article class="card"><h2>Kontaktdaten</h2><p>${escapeHtml(participant.address || "Keine Adresse")}</p><p>${escapeHtml(participant.email || "Keine E-Mail")} · ${escapeHtml(participant.phone || "Kein Telefon")}</p><p>Notfall: ${escapeHtml(participant.emergencyPhone || "–")}</p></article>
-      <article class="card"><h2>Profil</h2><p>Geburtsdatum: ${date(participant.birthDate)}</p><p>Mitglied: ${participant.isMember ? "Ja" : "Nein"} · Trainer/in: ${participant.isCoach ? "Ja" : "Nein"} · Betreuer/in: ${participant.isCaregiver ? "Ja" : "Nein"}</p>      <p>Lieblingsfuß: ${escapeHtml(participant.preferredFoot || "Keine Angabe")}</p><p>Lieblingsverein: ${escapeHtml(participant.favoriteClub || "Keine Angabe")}</p><p>Allergien: ${escapeHtml(participant.allergies || "Keine angegeben")}</p><p>Essenshinweise: ${escapeHtml(participant.foodNotes || "Keine")}</p><p>Trainer-/Betreuerbeschreibung / Hinweis: ${escapeHtml(participant.notes || "Keine")}</p></article>
+      <article class="card"><h2>Profil</h2><p>Geburtsdatum: ${date(participant.birthDate)}</p><p>Mitglied: ${participant.isMember ? "Ja" : "Nein"} · Trainer/in: ${participant.isCoach ? "Ja" : "Nein"} · Betreuer/in: ${participant.isCaregiver ? "Ja" : "Nein"}</p>      <p>Lieblingsfuß: ${escapeHtml(participant.preferredFoot || "Keine Angabe")}</p><p>Lieblingsverein: ${escapeHtml(participant.favoriteClub || "Keine Angabe")}</p><p>Heimatverein: ${escapeHtml(participant.homeClub || "Keine Angabe")}</p><p>Mannschaft: ${escapeHtml(participant.team || "Keine Angabe")}</p><p>Allergien: ${escapeHtml(participant.allergies || "Keine angegeben")}</p><p>Essenshinweise: ${escapeHtml(participant.foodNotes || "Keine")}</p><p>Trainer-/Betreuerbeschreibung / Hinweis: ${escapeHtml(participant.notes || "Keine")}</p></article>
     </section>
     <section class="toolbar"><h2>Camp-Historie</h2></section>
     ${registrations.length ? `<div class="table-wrap"><table><thead><tr><th>Camp</th><th>Angemeldet</th><th>Status</th><th>Zahlung</th><th>Skill</th><th>Trikot</th><th>Lieblingsposition</th><th>Gebühr</th><th>Aktion</th></tr></thead><tbody>
       ${registrations.map((row) => `<tr><td>${escapeHtml(row.campTitle)}</td><td>${date(String(row.registeredAt).slice(0, 10))}</td>
-        <td>${row.status === "registered" ? "Angemeldet" : "Abgemeldet"}</td>
-        <td>${row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</td>
+        <td>${row.status === "registered" ? "Angemeldet" : row.status === "waitlist" ? "Warteliste" : "Abgemeldet"}</td>
+        <td>${row.status === "waitlist" ? "–" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</td>
         <td>${row.skill}</td><td>${escapeHtml(row.shirtSize || "–")}</td><td>${escapeHtml(row.position || "–")}</td><td>${money(row.feeCents / 100)}</td>
         <td><button class="button edit-registration" data-id="${row.id}">Bearbeiten</button></td></tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine Camp-Anmeldungen.</div>`}
     <section class="toolbar"><h2>Gruppenzugehörigkeiten</h2></section>
@@ -2792,7 +2854,8 @@ function renderRegistrationEditor(registration, onSaved) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     try {
-      await api(`/api/registrations/${registration.id}`, {
+      const wasPaid = registration.paymentStatus === "paid";
+      const result = await api(`/api/registrations/${registration.id}`, {
         method: "PUT",
         body: JSON.stringify({
           skill: Number(form.get("skill")),
@@ -2804,7 +2867,9 @@ function renderRegistrationEditor(registration, onSaved) {
           paidOn: form.get("paymentStatus") === "paid" ? form.get("paidOn").toString() : ""
         })
       });
-      showNotice("Camp-Anmeldung aktualisiert.");
+      showNotice(result.confirmationSent && !wasPaid
+        ? "Camp-Anmeldung aktualisiert. Zahlung verbucht und Bestätigungs-E-Mail in den Versand gegeben."
+        : "Camp-Anmeldung aktualisiert.");
       await onSaved();
     } catch (error) { showNotice(error.message, true); }
   });
@@ -2860,6 +2925,33 @@ function renderBadgeEditor(participantId, registrations, badge = null) {
     } catch (error) { showNotice(error.message, true); }
   });
   editor.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function countBy(rows, getter) {
+  const counts = new Map();
+  for (const row of rows) {
+    const key = getter(row) || "Keine Angabe";
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0], "de"));
+}
+
+function renderRegistrationSummary(rows) {
+  if (!rows.length) return "";
+  const activeRows = rows.filter((row) => row.status !== "cancelled");
+  const sections = [
+    { label: "Lieblingsfuß", entries: countBy(activeRows, (row) => row.preferredFoot) },
+    { label: "Trikotgrößen", entries: countBy(activeRows, (row) => row.shirtSize) },
+    { label: "Lieblingsposition", entries: countBy(activeRows, (row) => row.position) },
+    { label: "Mitgliedschaft", entries: countBy(activeRows, (row) => row.isMemberAtRegistration ? "Ja" : "Nein") },
+    { label: "Zahlungsstatus", entries: countBy(rows.filter((row) => row.status === "registered"), (row) => row.paymentStatus === "paid" ? "Bezahlt" : "Offen") }
+  ].filter((section) => section.entries.length && !(section.entries.length === 1 && section.entries[0][0] === "Keine Angabe"));
+  if (!sections.length) return "";
+  return `<section class="panel registration-summary"><h3>Auswertung (aktuelle Auswahl: ${rows.length})</h3><div class="registration-summary-grid">
+    ${sections.map((section) => `<div class="registration-summary-column"><h4>${escapeHtml(section.label)}</h4><ul>
+      ${section.entries.map(([value, count]) => `<li><span>${escapeHtml(value)}</span><strong>${count}x</strong></li>`).join("")}
+    </ul></div>`).join("")}
+  </div></section>`;
 }
 
 async function renderCampRegistrations(campId) {
@@ -2936,23 +3028,31 @@ async function renderCampRegistrations(campId) {
       </label>
       <button class="button" id="registration-sort-direction" type="button">Aufsteigend</button>
     </section>
-    <div class="table-wrap camp-registration-table-wrap"><table class="camp-registration-roster"><thead><tr><th>Name</th><th>Alter</th><th>Mitglied (Anmeldung)</th><th>Skill</th><th>Abzeichen</th><th>Shirt</th><th>Lieblingsposition</th><th>Gebühr</th><th>Anmeldedatum</th><th>Zahlung</th><th>Aktionen</th></tr></thead>
+    <div class="table-wrap camp-registration-table-wrap"><table class="camp-registration-roster"><thead><tr><th>Name</th><th>Alter</th><th>Status</th><th>Mitglied (Anmeldung)</th><th>Skill</th><th>Abzeichen</th><th>Shirt</th><th>Lieblingsposition</th><th>Gebühr</th><th>Anmeldedatum</th><th>Zahlung</th><th>Aktionen</th></tr></thead>
       <tbody id="camp-registration-rows"></tbody></table></div>
     <div id="camp-registration-cards" class="camp-registration-cards" aria-label="Camp-Anmeldungen"></div>
+    <div id="camp-registration-summary"></div>
     </section>`;
   wireCampMenu(campId, "participants");
     const registrationRows = document.querySelector("#camp-registration-rows");
     const registrationCards = document.querySelector("#camp-registration-cards");
+    const waitlist = result.registrations.filter((row) => row.status === "waitlist");
+    const statusLabel = (status) => status === "registered" ? "Angemeldet"
+      : status === "waitlist" ? "Warteliste" : "Abgemeldet";
     const registrationActions = (row) => row.status === "registered"
       ? `<button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
          <button class="button danger cancel-registration" data-id="${row.id}">Abmelden</button>`
-      : `<button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
-         <button class="button danger delete-cancelled-registration" data-id="${row.id}">Anmeldung entfernen</button>`;
+      : row.status === "waitlist"
+        ? `<button class="button primary promote-waitlist" data-id="${row.id}">Nachrücken</button>
+           <button class="button danger cancel-registration" data-id="${row.id}">Von Warteliste nehmen</button>`
+        : `<button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
+           <button class="button danger delete-cancelled-registration" data-id="${row.id}">Anmeldung entfernen</button>`;
     const updateRegistrationRows = () => {
       const rows = visibleRegistrations();
-      registrationRows.innerHTML = rows.length ? rows.map((row) => `<tr class="${row.status === "cancelled" ? "muted" : ""}">
+      registrationRows.innerHTML = rows.length ? rows.map((row) => `<tr class="${row.status === "cancelled" ? "muted" : ""}${row.status === "waitlist" ? " waitlist-row" : ""}">
         <td data-label="Name">${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</td>
         <td data-label="Alter">${ageAtCampStart(row.birthDate)}</td>
+        <td data-label="Status">${row.status === "waitlist" ? `<span class="pill waitlist-pill">Warteliste</span>` : statusLabel(row.status)}</td>
         <td data-label="Mitglied">${row.isMemberAtRegistration ? "Ja" : "Nein"}</td>
         <td data-label="Skill">${row.skill}</td>
         <td data-label="Abzeichen">${row.bestBadgeScore === null ? "–" : `${row.bestBadgeScore} · ${escapeHtml(row.bestBadgeLevel)}`}</td>
@@ -2960,35 +3060,48 @@ async function renderCampRegistrations(campId) {
         <td data-label="Lieblingsposition">${escapeHtml(row.position || "–")}</td>
         <td data-label="Gebühr">${money(row.feeCents / 100)}</td>
         <td data-label="Anmeldedatum">${date(String(row.registeredAt).slice(0, 10))}</td>
-        <td data-label="Zahlung">${row.status === "cancelled" ? "Abgemeldet" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</td>
+        <td data-label="Zahlung">${row.status === "cancelled" ? "Abgemeldet" : row.status === "waitlist" ? "–" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</td>
         <td data-label="Aktionen"><div class="actions">${registrationActions(row)}</div></td>
-      </tr>`).join("") : `<tr><td colspan="11">${result.registrations.length ? "Keine passenden Anmeldungen gefunden." : "Noch keine Anmeldungen für dieses Camp."}</td></tr>`;
+      </tr>`).join("") : `<tr><td colspan="12">${result.registrations.length ? "Keine passenden Anmeldungen gefunden." : "Noch keine Anmeldungen für dieses Camp."}</td></tr>`;
       registrationCards.innerHTML = rows.length ? rows.map((row) => {
         const paymentLabel = row.status === "cancelled" ? "Abgemeldet"
-          : row.paymentStatus === "paid" ? "Bezahlt" : "Beitrag offen";
-        return `<details class="camp-registration-card${row.status === "cancelled" ? " camp-registration-card-cancelled" : ""}">
+          : row.status === "waitlist" ? "Warteliste"
+            : row.paymentStatus === "paid" ? "Bezahlt" : "Beitrag offen";
+        return `<details class="camp-registration-card${row.status === "cancelled" ? " camp-registration-card-cancelled" : ""}${row.status === "waitlist" ? " camp-registration-card-waitlist" : ""}">
           <summary class="camp-registration-card-summary">
             <strong>${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</strong>
             <span>${ageAtCampStart(row.birthDate)} Jahre · ${paymentLabel}</span>
           </summary>
           <div class="camp-registration-card-details">
             <dl>
+              <div><dt>Status</dt><dd>${statusLabel(row.status)}</dd></div>
               <div><dt>Mitglied (Anmeldung)</dt><dd>${row.isMemberAtRegistration ? "Ja" : "Nein"}</dd></div>
               <div><dt>Skill</dt><dd>${row.skill}</dd></div>
               <div><dt>Abzeichen</dt><dd>${row.bestBadgeScore === null ? "–" : `${row.bestBadgeScore} · ${escapeHtml(row.bestBadgeLevel)}`}</dd></div>
               <div><dt>Trikot</dt><dd>${escapeHtml(row.shirtSize || "–")}</dd></div>
               <div><dt>Lieblingsposition</dt><dd>${escapeHtml(row.position || "–")}</dd></div>
+              <div><dt>Heimatverein</dt><dd>${escapeHtml(row.homeClub || "–")}</dd></div>
+              <div><dt>Mannschaft</dt><dd>${escapeHtml(row.team || "–")}</dd></div>
               <div><dt>Gebühr</dt><dd>${money(row.feeCents / 100)}</dd></div>
               <div><dt>Anmeldedatum</dt><dd>${date(String(row.registeredAt).slice(0, 10))}</dd></div>
-              <div><dt>Zahlung</dt><dd>${row.status === "cancelled" ? "Abgemeldet" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</dd></div>
+              <div><dt>Zahlung</dt><dd>${row.status === "cancelled" ? "Abgemeldet" : row.status === "waitlist" ? "–" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</dd></div>
             </dl>
             <div class="actions">${registrationActions(row)}</div>
           </div>
         </details>`;
       }).join("") : `<div class="panel empty">${result.registrations.length ? "Keine passenden Anmeldungen gefunden." : "Noch keine Anmeldungen für dieses Camp."}</div>`;
+      document.querySelector("#camp-registration-summary").innerHTML = renderRegistrationSummary(rows);
       document.querySelectorAll(".edit-camp-registration").forEach((button) => button.addEventListener("click", () => {
         const registration = result.registrations.find((row) => row.id === button.dataset.id);
         renderRegistrationEditor(registration, () => renderCampRegistrations(campId));
+      }));
+      document.querySelectorAll(".promote-waitlist").forEach((button) => button.addEventListener("click", async () => {
+        if (!await confirmDialog("Diese Person von der Warteliste auf einen regulären Platz nachrücken lassen? Die Bestätigungsmail mit Zahlungsangaben wird in die Warteschlange gestellt.")) return;
+        try {
+          await api(`/api/camps/${campId}/waitlist/promote`, { method: "POST", body: JSON.stringify({ registrationId: button.dataset.id }) });
+          showNotice("Person wurde auf einen regulären Platz nachgerückt. Die Bestätigungsmail ist in der Warteschlange.");
+          await renderCampRegistrations(campId);
+        } catch (error) { showNotice(error.message, true); }
       }));
       document.querySelectorAll(".cancel-registration").forEach((button) => button.addEventListener("click", async () => {
         if (!await confirmDialog("Person wirklich aus diesem Camp abmelden? Das Teilnehmerprofil bleibt erhalten.")) return;
@@ -3558,6 +3671,16 @@ async function renderCampGallery(campId) {
             ${gallery.settings.showOnHomepage ? "checked" : ""} ${gallery.settings.isPublic ? "" : "disabled"}>
             Galerie im Camp-Kasten auf der Startseite anzeigen</label>
         </div>
+        <div id="gallery-access-setting" ${gallery.settings.isPublic ? "" : "hidden"}>
+          <label class="check-field"><input id="gallery-access-enabled" type="checkbox"
+            ${gallery.settings.accessEnabled ? "checked" : ""}>
+            Passwortschutz für öffentliche Galerie aktivieren</label>
+          <div class="field" id="gallery-access-code-field" ${gallery.settings.accessEnabled ? "" : "hidden"}>
+            <label for="gallery-access-code">Zugangscode / PIN</label>
+            <input id="gallery-access-code" name="accessCode" maxlength="20" placeholder="z. B. 2026" autocomplete="off">
+            <p class="muted">Einfache Codes wie eine 4-stellige PIN sind erlaubt. Gäste geben den Code einmalig ein; der Zugang bleibt für die Browser-Sitzung freigeschaltet.</p>
+          </div>
+        </div>
         <label class="check-field gallery-upload-toggle"><input id="gallery-upload-enabled" type="checkbox" ${gallery.settings.uploadEnabled ? "checked" : ""}>
           Gehashten Gast-Upload-Link und QR-Code aktivieren</label>
         <p class="muted">Gäste können damit Bilder hochladen. Diese erscheinen erst nach deiner Freigabe in der Galerie.</p>
@@ -3602,10 +3725,23 @@ async function renderCampGallery(campId) {
   const galleryPublished = document.querySelector("#gallery-published");
   const homepageSetting = document.querySelector("#gallery-homepage-setting");
   const homepageCheckbox = document.querySelector("#gallery-show-homepage");
+  const accessSetting = document.querySelector("#gallery-access-setting");
+  const accessEnabled = document.querySelector("#gallery-access-enabled");
+  const accessCodeField = document.querySelector("#gallery-access-code-field");
+  const accessCodeInput = document.querySelector("#gallery-access-code");
   galleryPublished.addEventListener("change", () => {
     homepageSetting.hidden = !galleryPublished.checked;
     homepageCheckbox.disabled = !galleryPublished.checked;
     if (!galleryPublished.checked) homepageCheckbox.checked = false;
+    accessSetting.hidden = !galleryPublished.checked;
+    accessEnabled.disabled = !galleryPublished.checked;
+    accessCodeField.hidden = !accessEnabled.checked;
+    if (!galleryPublished.checked) accessEnabled.checked = false;
+    if (!accessEnabled.checked) accessCodeInput.value = "";
+  });
+  accessEnabled.addEventListener("change", () => {
+    accessCodeField.hidden = !accessEnabled.checked;
+    if (!accessEnabled.checked) accessCodeInput.value = "";
   });
   document.querySelector("#gallery-publishing-settings").addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -3615,7 +3751,9 @@ async function renderCampGallery(campId) {
         body: JSON.stringify({
           isPublic: galleryPublished.checked,
           showOnHomepage: galleryPublished.checked && homepageCheckbox.checked,
-          uploadEnabled: document.querySelector("#gallery-upload-enabled").checked
+          uploadEnabled: document.querySelector("#gallery-upload-enabled").checked,
+          accessEnabled: galleryPublished.checked && accessEnabled.checked,
+          accessCode: galleryPublished.checked && accessEnabled.checked ? accessCodeInput.value.trim() : ""
         })
       });
       showNotice("Galerie-Freigaben gespeichert.");
@@ -4633,7 +4771,10 @@ async function renderEmailManagement() {
   const templateLabels = {
     receipt: "Eingangsbestätigung",
     approved: "Aufnahmebestätigung",
-    rejected: "Ablehnung"
+    rejected: "Ablehnung",
+    payment: "Zahlungsbestätigung",
+    waitlist: "Wartelisten-Bestätigung",
+    waitlistPromoted: "Nachrücken von der Warteliste"
   };
   const campaigns = settings.campaigns.map((campaign) => `<tr>
     <td>${escapeHtml(campaign.subject)}</td><td>${dateTime(campaign.createdAt)}</td>

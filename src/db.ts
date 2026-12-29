@@ -72,6 +72,8 @@ export function initializeDatabase(db: Database.Database): void {
       allergies TEXT NOT NULL DEFAULT '',
       food_notes TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
+      home_club TEXT NOT NULL DEFAULT '',
+      team TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
@@ -91,7 +93,7 @@ export function initializeDatabase(db: Database.Database): void {
       participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE RESTRICT,
       camp_id TEXT NOT NULL REFERENCES camps(id) ON DELETE RESTRICT,
       registered_at TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'registered' CHECK (status IN ('registered', 'cancelled')),
+      status TEXT NOT NULL DEFAULT 'registered' CHECK (status IN ('registered', 'cancelled', 'waitlist')),
       payment_status TEXT NOT NULL DEFAULT 'open' CHECK (payment_status IN ('open', 'paid')),
       paid_at TEXT,
       skill INTEGER NOT NULL DEFAULT 3 CHECK (skill BETWEEN 1 AND 10),
@@ -377,7 +379,9 @@ export function initializeDatabase(db: Database.Database): void {
       upload_token TEXT NOT NULL UNIQUE,
       is_public INTEGER NOT NULL DEFAULT 0 CHECK (is_public IN (0, 1)),
       show_on_homepage INTEGER NOT NULL DEFAULT 0 CHECK (show_on_homepage IN (0, 1)),
-      upload_enabled INTEGER NOT NULL DEFAULT 0 CHECK (upload_enabled IN (0, 1))
+      upload_enabled INTEGER NOT NULL DEFAULT 0 CHECK (upload_enabled IN (0, 1)),
+      access_enabled INTEGER NOT NULL DEFAULT 0 CHECK (access_enabled IN (0, 1)),
+      access_code TEXT NOT NULL DEFAULT ''
     );
     INSERT OR IGNORE INTO camp_gallery_settings (camp_id, upload_token)
       SELECT id, lower(hex(randomblob(32))) FROM camps;
@@ -411,6 +415,11 @@ export function initializeDatabase(db: Database.Database): void {
   migrateTournamentBeamerSettings(db);
   migrateTournamentMatchSchema(db);
   migrateTournamentBracketColumns(db);
+  migrateWaitlistStatus(db);
+  migrateHomeClubAndTeam(db);
+  migrateEmailQueue(db);
+  migrateGalleryAccessProtection(db);
+  migrateEmailTemplateTypes(db);
   db.exec(`CREATE INDEX IF NOT EXISTS tournament_matches_bracket_idx
     ON tournament_matches(tournament_id, bracket, round_number, match_number);
     CREATE INDEX IF NOT EXISTS tournament_matches_group_idx
@@ -562,6 +571,8 @@ function migrateRegistrationPortal(db: Database.Database): void {
       allergies TEXT NOT NULL DEFAULT '',
       food_notes TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
+      home_club TEXT NOT NULL DEFAULT '',
+      team TEXT NOT NULL DEFAULT '',
       email_consent_at TEXT NOT NULL,
       email_consent_version TEXT NOT NULL,
       participant_id TEXT REFERENCES participants(id) ON DELETE SET NULL,
@@ -578,7 +589,7 @@ function migrateRegistrationPortal(db: Database.Database): void {
     CREATE TABLE IF NOT EXISTS registration_email_outbox (
       id TEXT PRIMARY KEY,
       request_id TEXT NOT NULL REFERENCES registration_requests(id) ON DELETE CASCADE,
-      email_type TEXT NOT NULL CHECK (email_type IN ('receipt', 'approved', 'rejected')),
+      email_type TEXT NOT NULL CHECK (email_type IN ('receipt', 'approved', 'rejected', 'payment', 'waitlist', 'waitlistPromoted')),
       recipient TEXT NOT NULL,
       subject TEXT NOT NULL,
       body TEXT NOT NULL,
@@ -595,11 +606,31 @@ function migrateRegistrationPortal(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS registration_email_outbox_request_idx
       ON registration_email_outbox(request_id, email_type, created_at);
     CREATE TABLE IF NOT EXISTS registration_email_templates (
-      email_type TEXT PRIMARY KEY CHECK (email_type IN ('receipt', 'approved', 'rejected')),
+      email_type TEXT PRIMARY KEY CHECK (email_type IN ('receipt', 'approved', 'rejected', 'payment', 'waitlist', 'waitlistPromoted')),
       subject TEXT NOT NULL,
       body TEXT NOT NULL,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE IF NOT EXISTS email_queue (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      recipient TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      body TEXT NOT NULL,
+      html_body TEXT NOT NULL DEFAULT '',
+      inline_logo BLOB,
+      inline_logo_content_type TEXT,
+      attachments_json TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_retry_at TEXT,
+      last_error TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      sent_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS email_queue_pending_idx
+      ON email_queue(status, next_retry_at);
     CREATE TABLE IF NOT EXISTS newsletter_subscribers (
       id TEXT PRIMARY KEY,
       email TEXT NOT NULL COLLATE NOCASE UNIQUE,
@@ -661,6 +692,156 @@ function migrateRegistrationPortal(db: Database.Database): void {
     if (!campaignColumns.some((existing) => existing.name === column)) {
       db.exec(`ALTER TABLE newsletter_campaigns ADD COLUMN ${column} ${definition}`);
     }
+  }
+}
+
+function migrateWaitlistStatus(db: Database.Database): void {
+  const schema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'registrations'")
+    .get() as { sql: string } | undefined;
+  if (!schema || schema.sql.includes("'waitlist'")) return;
+  db.pragma("foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE registrations_new (
+          id TEXT PRIMARY KEY,
+          participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE RESTRICT,
+          camp_id TEXT NOT NULL REFERENCES camps(id) ON DELETE RESTRICT,
+          registered_at TEXT NOT NULL,
+          status TEXT NOT NULL DEFAULT 'registered' CHECK (status IN ('registered', 'cancelled', 'waitlist')),
+          payment_status TEXT NOT NULL DEFAULT 'open' CHECK (payment_status IN ('open', 'paid')),
+          paid_at TEXT,
+          skill INTEGER NOT NULL DEFAULT 3 CHECK (skill BETWEEN 1 AND 10),
+          is_member_at_registration INTEGER NOT NULL CHECK (is_member_at_registration IN (0, 1)),
+          fee_cents INTEGER NOT NULL CHECK (fee_cents >= 0),
+          shirt_size TEXT NOT NULL DEFAULT '',
+          position TEXT NOT NULL DEFAULT '',
+          allergies TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        INSERT INTO registrations_new SELECT * FROM registrations;
+        DROP TABLE registrations;
+        ALTER TABLE registrations_new RENAME TO registrations;
+        CREATE INDEX IF NOT EXISTS registrations_camp_idx ON registrations(camp_id, status);
+        CREATE UNIQUE INDEX IF NOT EXISTS registrations_active_unique_idx
+          ON registrations(participant_id, camp_id) WHERE status = 'registered';
+      `);
+    })();
+  } finally {
+    db.pragma("foreign_keys = ON");
+  }
+}
+
+function migrateHomeClubAndTeam(db: Database.Database): void {
+  const participantColumns = db.pragma("table_info(participants)") as { name: string }[];
+  for (const [column, definition] of [
+    ["home_club", "TEXT NOT NULL DEFAULT ''"],
+    ["team", "TEXT NOT NULL DEFAULT ''"]
+  ] as const) {
+    if (!participantColumns.some((existing) => existing.name === column)) {
+      db.exec(`ALTER TABLE participants ADD COLUMN ${column} ${definition}`);
+    }
+  }
+  const requestColumns = db.pragma("table_info(registration_requests)") as { name: string }[];
+  for (const [column, definition] of [
+    ["home_club", "TEXT NOT NULL DEFAULT ''"],
+    ["team", "TEXT NOT NULL DEFAULT ''"]
+  ] as const) {
+    if (!requestColumns.some((existing) => existing.name === column)) {
+      db.exec(`ALTER TABLE registration_requests ADD COLUMN ${column} ${definition}`);
+    }
+  }
+}
+
+function migrateEmailQueue(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS email_queue (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      recipient TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      body TEXT NOT NULL,
+      html_body TEXT NOT NULL DEFAULT '',
+      inline_logo BLOB,
+      inline_logo_content_type TEXT,
+      attachments_json TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      next_retry_at TEXT,
+      last_error TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      sent_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS email_queue_pending_idx
+      ON email_queue(status, next_retry_at);
+  `);
+}
+
+function migrateGalleryAccessProtection(db: Database.Database): void {
+  const columns = db.pragma("table_info(camp_gallery_settings)") as { name: string }[];
+  for (const [column, definition] of [
+    ["access_enabled", "INTEGER NOT NULL DEFAULT 0 CHECK (access_enabled IN (0, 1))"],
+    ["access_code", "TEXT NOT NULL DEFAULT ''"]
+  ] as const) {
+    if (!columns.some((existing) => existing.name === column)) {
+      db.exec(`ALTER TABLE camp_gallery_settings ADD COLUMN ${column} ${definition}`);
+    }
+  }
+}
+
+function migrateEmailTemplateTypes(db: Database.Database): void {
+  const schema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'registration_email_templates'")
+    .get() as { sql: string } | undefined;
+  if (!schema || schema.sql.includes("'payment'")) return;
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE registration_email_templates_new (
+        email_type TEXT PRIMARY KEY CHECK (email_type IN ('receipt', 'approved', 'rejected', 'payment', 'waitlist', 'waitlistPromoted')),
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      INSERT INTO registration_email_templates_new (email_type, subject, body, updated_at)
+        SELECT email_type, subject, body, updated_at FROM registration_email_templates;
+      DROP TABLE registration_email_templates;
+      ALTER TABLE registration_email_templates_new RENAME TO registration_email_templates;
+    `);
+  })();
+  const outboxSchema = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'registration_email_outbox'")
+    .get() as { sql: string } | undefined;
+  if (!outboxSchema || outboxSchema.sql.includes("'payment'")) return;
+  db.pragma("foreign_keys = OFF");
+  try {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE registration_email_outbox_new (
+          id TEXT PRIMARY KEY,
+          request_id TEXT NOT NULL REFERENCES registration_requests(id) ON DELETE CASCADE,
+          email_type TEXT NOT NULL CHECK (email_type IN ('receipt', 'approved', 'rejected', 'payment', 'waitlist', 'waitlistPromoted')),
+          recipient TEXT NOT NULL,
+          subject TEXT NOT NULL,
+          body TEXT NOT NULL,
+          html_body TEXT NOT NULL DEFAULT '',
+          inline_logo BLOB,
+          inline_logo_content_type TEXT,
+          status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'processing', 'sent', 'failed')),
+          attempts INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          sent_at TEXT
+        );
+        INSERT INTO registration_email_outbox_new SELECT * FROM registration_email_outbox;
+        DROP TABLE registration_email_outbox;
+        ALTER TABLE registration_email_outbox_new RENAME TO registration_email_outbox;
+        CREATE INDEX IF NOT EXISTS registration_email_outbox_request_idx
+          ON registration_email_outbox(request_id, email_type, created_at);
+      `);
+    })();
+  } finally {
+    db.pragma("foreign_keys = ON");
   }
 }
 

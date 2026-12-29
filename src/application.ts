@@ -15,6 +15,7 @@ import { z } from "zod";
 import { InvalidStoredFileError, LocalFileStore } from "./local-file-store";
 import { ageOn, snakeDraft, type GroupMode } from "./groups";
 import type { RegistrationEmail, RegistrationMailer } from "./registration-mailer";
+import { enqueueEmail } from "./email-queue";
 import { formatGermanDate, germanCalendarDate } from "./date-format";
 import {
   defaultRegistrationEmailTemplates,
@@ -38,6 +39,7 @@ declare module "express-session" {
     userId?: string;
     role?: "user" | "admin";
     csrfToken?: string;
+    galleryAccess?: Record<string, true>;
   }
 }
 
@@ -250,6 +252,8 @@ const participantInput = z.object({
   isCaregiver: z.boolean().default(false),
   preferredFoot: z.enum(["", "links", "rechts", "beidseitig"]).default(""),
   favoriteClub: z.string().trim().max(120).default(""),
+  homeClub: z.string().trim().max(120).default(""),
+  team: z.string().trim().max(120).default(""),
   allergies: z.string().max(2000).default(""),
   foodNotes: z.string().max(2000).default(""),
   notes: z.string().max(5000).default("")
@@ -268,6 +272,8 @@ const publicRegistrationRequestInput = z.object({
   position: z.enum(registrationPositions),
   preferredFoot: z.enum(["", "links", "rechts", "beidseitig"]).default(""),
   favoriteClub: z.string().trim().max(120).default(""),
+  homeClub: z.string().trim().max(120).default(""),
+  team: z.string().trim().max(120).default(""),
   isMember: z.boolean(),
   allergies: z.string().trim().max(2000).default(""),
   foodNotes: z.string().trim().max(2000).default(""),
@@ -410,11 +416,17 @@ const galleryImageInput = z.object({
 const gallerySettingsInput = z.object({
   isPublic: z.boolean(),
   showOnHomepage: z.boolean(),
-  uploadEnabled: z.boolean()
+  uploadEnabled: z.boolean(),
+  accessEnabled: z.boolean().default(false),
+  accessCode: z.string().trim().max(20).default("")
 }).refine((settings) => !settings.showOnHomepage || settings.isPublic, {
   message: "Die Galerie muss veröffentlicht sein, bevor sie auf der Camp-Startseite angezeigt werden kann.",
   path: ["showOnHomepage"]
+}).refine((settings) => !settings.accessEnabled || settings.accessCode.length > 0, {
+  message: "Bitte einen Zugangscode oder eine PIN für den Passwortschutz angeben.",
+  path: ["accessCode"]
 });
+const galleryUnlockInput = z.object({ code: z.string().trim().min(1).max(20) });
 const publicGalleryUploadInput = z.object({
   title: z.string().trim().max(120).default("")
 });
@@ -1179,7 +1191,7 @@ export function createApplication(options: AppOptions): express.Express {
       flyerMimeType: camp.flyerMimeType,
       flyerOriginalName: camp.flyerOriginalName
     }));
-    response.set("Cache-Control", "no-store").json({ camps });
+    response.set("Cache-Control", "no-store").json({ camps, singleCamp: camps.length === 1 });
   });
 
   app.get("/api/public/tournaments", (_request, response) => {
@@ -1274,15 +1286,17 @@ export function createApplication(options: AppOptions): express.Express {
         AS spotsRemaining
       FROM camps c WHERE c.is_public = 1 AND c.registration_open = 1 AND c.ends_on >= ?
         AND (bank_transfer_enabled = 1 OR payment_link_url <> '' OR cash_payment = 1)
-        AND (c.max_participants IS NULL OR c.max_participants >
-          (SELECT COUNT(*) FROM registrations r WHERE r.camp_id = c.id AND r.status = 'registered'))
       ORDER BY starts_on, title`).all(today) as Array<{
         id: string; title: string; location: string; startsOn: string; endsOn: string;
         shirtAvailable: number; memberFee: number; nonMemberFee: number; spotsRemaining: number | null;
       }> : [];
     response.set("Cache-Control", "no-store").json({
       available,
-      camps: camps.map((camp) => ({ ...camp, shirtAvailable: Boolean(camp.shirtAvailable) }))
+      camps: camps.map((camp) => ({
+        ...camp,
+        shirtAvailable: Boolean(camp.shirtAvailable),
+        waitlistMode: camp.spotsRemaining !== null && camp.spotsRemaining <= 0
+      }))
     });
   });
 
@@ -2169,21 +2183,20 @@ export function createApplication(options: AppOptions): express.Express {
     }
     const camp = db.prepare(`SELECT id, title, location, starts_on AS startsOn, ends_on AS endsOn,
         logo_file_id AS logoFileId, max_participants AS maxParticipants,
-        shirt_available AS shirtAvailable
+        shirt_available AS shirtAvailable, member_fee_cents AS memberFeeCents,
+        non_member_fee_cents AS nonMemberFeeCents
       FROM camps WHERE id = ? AND is_public = 1 AND registration_open = 1 AND ends_on >= ?
         AND (bank_transfer_enabled = 1 OR payment_link_url <> '' OR cash_payment = 1)`)
       .get(parsed.data.campId, germanCalendarDate()) as {
         id: string; title: string; location: string; startsOn: string; endsOn: string;
         logoFileId: string | null; maxParticipants: number | null; shirtAvailable: number;
+        memberFeeCents: number; nonMemberFeeCents: number;
       } | undefined;
     if (!camp) {
       response.status(404).json({ error: "Dieses Camp nimmt derzeit keine Anmeldungen über das Portal an." });
       return;
     }
-    if (!campHasCapacity(db, camp.id, camp.maxParticipants)) {
-      response.status(409).json({ error: "Dieses Camp ist inzwischen ausgebucht. Bitte wähle ein anderes Camp." });
-      return;
-    }
+    const capacityAvailable = campHasCapacity(db, camp.id, camp.maxParticipants);
     if (camp.shirtAvailable && !parsed.data.shirtSize) {
       response.status(400).json({ error: "Bitte wähle eine Trikotgröße für dieses Camp aus." });
       return;
@@ -2201,30 +2214,61 @@ export function createApplication(options: AppOptions): express.Express {
     const requestId = randomUUID();
     const input = parsed.data;
     const logo = camp.logoFileId ? await readMailLogo(camp.logoFileId, fileStore) : undefined;
-    const receipt = registrationReceiptEmail(
-      input, camp, Boolean(logo), getRegistrationEmailTemplate(db, "receipt")
-    );
+    const emailType: RegistrationEmailType = capacityAvailable ? "receipt" : "waitlist";
+    const email = emailType === "receipt"
+      ? registrationReceiptEmail(input, camp, Boolean(logo), getRegistrationEmailTemplate(db, "receipt"))
+      : registrationWaitlistEmail(input, camp, Boolean(logo), getRegistrationEmailTemplate(db, "waitlist"));
+    let waitlistParticipantId: string | null = null;
     db.transaction(() => {
       db.prepare(`INSERT INTO registration_requests
         (id, camp_id, child_first_name, child_last_name, child_birth_date, guardian_name,
          guardian_email, guardian_phone, address, emergency_phone, shirt_size, position,
-         preferred_foot, favorite_club, is_member, allergies, food_notes, notes,
+         preferred_foot, favorite_club, home_club, team, is_member, allergies, food_notes, notes,
          email_consent_at, email_consent_version, submitted_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(requestId, camp.id, input.childFirstName, input.childLastName, input.childBirthDate,
           input.guardianName, input.guardianEmail, input.guardianPhone, input.address,
           input.emergencyPhone, camp.shirtAvailable ? parsed.data.shirtSize! : "", input.position, input.preferredFoot,
-          input.favoriteClub, Number(input.isMember), input.allergies,
+          input.favoriteClub, input.homeClub, input.team, Number(input.isMember), input.allergies,
           input.foodNotes, input.notes, submittedAt, "registration-email-v1", submittedAt);
-      enqueueRegistrationEmail(db, requestId, "receipt", input.guardianEmail, receipt, submittedAt, logo);
+      if (!capacityAvailable) {
+        waitlistParticipantId = randomUUID();
+        db.prepare(`INSERT INTO participants
+          (id, first_name, last_name, birth_date, address, email, phone, emergency_phone,
+           is_member, preferred_foot, favorite_club, home_club, team, allergies, food_notes, notes)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(waitlistParticipantId, input.childFirstName, input.childLastName, input.childBirthDate,
+            input.address, input.guardianEmail, input.guardianPhone, input.emergencyPhone,
+            Number(input.isMember), input.preferredFoot, input.favoriteClub, input.homeClub,
+            input.team, input.allergies, input.foodNotes, input.notes);
+        db.prepare(`INSERT INTO participant_logs (id, participant_id, event, detail, occurred_at)
+          VALUES (?, ?, 'profile_created', ?, ?)`)
+          .run(randomUUID(), waitlistParticipantId, "Teilnehmerprofil aus Wartelisten-Anfrage angelegt", submittedAt);
+        db.prepare(`INSERT INTO registrations
+          (id, participant_id, camp_id, registered_at, status, is_member_at_registration, fee_cents,
+           shirt_size, position, allergies, notes)
+          VALUES (?, ?, ?, ?, 'waitlist', ?, ?, ?, ?, ?, ?)`)
+          .run(randomUUID(), waitlistParticipantId, camp.id, submittedAt, Number(input.isMember),
+            input.isMember ? camp.memberFeeCents : camp.nonMemberFeeCents,
+            camp.shirtAvailable ? parsed.data.shirtSize! : "", input.position, input.allergies, input.notes);
+        db.prepare(`INSERT INTO participant_logs (id, participant_id, event, detail, occurred_at)
+          VALUES (?, ?, 'waitlist_registration', ?, ?)`)
+          .run(randomUUID(), waitlistParticipantId, `Auf die Warteliste für Camp „${camp.title}“ gesetzt`, submittedAt);
+      }
+      enqueueRegistrationEmail(db, requestId, emailType, input.guardianEmail, email, submittedAt, logo);
     })();
-    const emailSent = await deliverRegistrationEmail(db, registrationMailer, requestId, "receipt");
+    const emailSent = await deliverRegistrationEmail(db, registrationMailer, requestId, emailType);
     response.status(201).json({
       received: true,
+      waitlisted: !capacityAvailable,
       confirmationSent: emailSent,
-      message: emailSent
-        ? "Deine Anfrage ist eingegangen. Wir haben dir eine Eingangsbestätigung per E-Mail geschickt."
-        : "Deine Anfrage ist gespeichert, aber die Eingangsbestätigung konnte gerade nicht versendet werden. Das Camp-Team kann sie erneut verschicken."
+      message: capacityAvailable
+        ? (emailSent
+          ? "Deine Anfrage ist eingegangen. Wir haben dir eine Eingangsbestätigung per E-Mail geschickt."
+          : "Deine Anfrage ist gespeichert, aber die Eingangsbestätigung konnte gerade nicht versendet werden. Das Camp-Team kann sie erneut verschicken.")
+        : (emailSent
+          ? "Das Camp ist ausgebucht. Du stehst jetzt auf der Warteliste und erhältst eine Bestätigung per E-Mail."
+          : "Das Camp ist ausgebucht. Du stehst auf der Warteliste, die Bestätigungsmail konnte aber gerade nicht versendet werden.")
     });
   }));
 
@@ -2241,6 +2285,7 @@ export function createApplication(options: AppOptions): express.Express {
       rr.guardian_email AS guardianEmail, rr.guardian_phone AS guardianPhone,
       rr.address, rr.emergency_phone AS emergencyPhone, rr.shirt_size AS shirtSize,
       rr.position, rr.preferred_foot AS preferredFoot, rr.favorite_club AS favoriteClub,
+      rr.home_club AS homeClub, rr.team,
       rr.is_member AS isMember, rr.allergies, rr.food_notes AS foodNotes, rr.notes,
       rr.participant_id AS participantId, rr.registration_id AS registrationId,
       rr.submitted_at AS submittedAt, rr.reviewed_at AS reviewedAt,
@@ -2255,7 +2300,8 @@ export function createApplication(options: AppOptions): express.Express {
       .all(status, status);
     const requests = (rows as {
       id: string; campId: string; childFirstName: string; childLastName: string;
-      childBirthDate: string; preferredFoot: string; favoriteClub: string; isMember: number;
+      childBirthDate: string; preferredFoot: string; favoriteClub: string; homeClub: string;
+      team: string; isMember: number;
     }[]).map((registrationRequest) => ({
       ...registrationRequest,
       possibleMatches: db.prepare(`SELECT id, first_name AS firstName, last_name AS lastName,
@@ -2490,12 +2536,39 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(404).json({ error: "Öffentliche Camp-Galerie nicht gefunden." });
       return;
     }
-    const images = db.prepare(`SELECT id, title, mime_type AS mimeType,
+    const settings = db.prepare(`SELECT access_enabled AS accessEnabled, access_code AS accessCode
+      FROM camp_gallery_settings WHERE camp_id = ?`).get(campId) as
+      { accessEnabled: number; accessCode: string } | undefined;
+    const locked = settings?.accessEnabled === 1 && !request.session.galleryAccess?.[campId];
+    const images = locked ? [] : db.prepare(`SELECT id, title, mime_type AS mimeType,
       uploaded_at AS uploadedAt,
       '/api/public/camps/' || camp_id || '/gallery/' || id AS imageUrl
       FROM camp_gallery_images WHERE camp_id = ? AND is_public = 1
       ORDER BY uploaded_at, id`).all(campId);
-    response.set("Cache-Control", "no-store").json({ camp, images });
+    response.set("Cache-Control", "no-store").json({ camp, images, locked: Boolean(locked) });
+  });
+
+  app.post("/api/public/camps/:campId/gallery/unlock", (request, response) => {
+    const campId = routeId(request, "campId");
+    const parsed = galleryUnlockInput.safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({ error: "Bitte einen gültigen Zugangscode eingeben." });
+      return;
+    }
+    const settings = db.prepare(`SELECT access_enabled AS accessEnabled, access_code AS accessCode
+      FROM camp_gallery_settings WHERE camp_id = ?`).get(campId) as
+      { accessEnabled: number; accessCode: string } | undefined;
+    if (!settings || settings.accessEnabled !== 1 || !settings.accessCode) {
+      response.status(404).json({ error: "Für diese Galerie ist kein Passwortschutz aktiv." });
+      return;
+    }
+    if (!constantTimeStringMatches(parsed.data.code, settings.accessCode)) {
+      response.status(403).json({ error: "Zugangscode ist nicht korrekt." });
+      return;
+    }
+    request.session.galleryAccess ??= {};
+    request.session.galleryAccess[campId] = true;
+    response.json({ unlocked: true });
   });
 
   app.get("/api/public/camps/:campId/gallery/upload", (request, response) => {
@@ -2522,13 +2595,20 @@ export function createApplication(options: AppOptions): express.Express {
   });
 
   app.get("/api/public/camps/:campId/gallery/:imageId", asyncRoute(async (request, response) => {
+    const campId = routeId(request, "campId");
+    const settings = db.prepare(`SELECT access_enabled AS accessEnabled FROM camp_gallery_settings
+      WHERE camp_id = ?`).get(campId) as { accessEnabled: number } | undefined;
+    if (settings?.accessEnabled === 1 && !request.session.galleryAccess?.[campId]) {
+      response.status(403).json({ error: "Für diese Galerie ist ein Zugangscode erforderlich." });
+      return;
+    }
     const image = db.prepare(`SELECT gi.file_id AS fileId, gi.original_name AS originalName,
       gi.mime_type AS mimeType FROM camp_gallery_images gi
       JOIN camps c ON c.id = gi.camp_id
       JOIN camp_gallery_settings settings ON settings.camp_id = c.id
       WHERE gi.id = ? AND gi.camp_id = ? AND gi.is_public = 1
         AND c.is_public = 1 AND settings.is_public = 1`)
-      .get(routeId(request, "imageId"), routeId(request, "campId")) as { fileId: string; originalName: string; mimeType: string } | undefined;
+      .get(routeId(request, "imageId"), campId) as { fileId: string; originalName: string; mimeType: string } | undefined;
     if (!image) {
       response.status(404).json({ error: "Öffentliches Galeriebild nicht gefunden." });
       return;
@@ -3145,11 +3225,11 @@ export function createApplication(options: AppOptions): express.Express {
     const createProfile = db.transaction(() => {
       db.prepare(`INSERT INTO participants
         (id, first_name, last_name, birth_date, address, email, phone, emergency_phone,
-         is_member, is_coach, is_caregiver, preferred_foot, favorite_club, allergies, food_notes, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+         is_member, is_coach, is_caregiver, preferred_foot, favorite_club, home_club, team, allergies, food_notes, notes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, input.firstName, input.lastName, input.birthDate, input.address, input.email, input.phone,
           input.emergencyPhone, Number(input.isMember), Number(input.isCoach), Number(input.isCaregiver),
-          input.preferredFoot, input.favoriteClub, input.allergies, input.foodNotes, input.notes);
+          input.preferredFoot, input.favoriteClub, input.homeClub, input.team, input.allergies, input.foodNotes, input.notes);
       db.prepare("INSERT INTO participant_logs (id, participant_id, event, detail, occurred_at) VALUES (?, ?, ?, ?, ?)")
         .run(randomUUID(), id, "profile_created", "Teilnehmerprofil angelegt", now);
     });
@@ -3189,11 +3269,11 @@ export function createApplication(options: AppOptions): express.Express {
     }
     const result = db.prepare(`UPDATE participants SET first_name = ?, last_name = ?, birth_date = ?,
       address = ?, email = ?, phone = ?, emergency_phone = ?, is_member = ?, is_coach = ?, is_caregiver = ?,
-      preferred_foot = ?, favorite_club = ?, allergies = ?, food_notes = ?, notes = ?,
+      preferred_foot = ?, favorite_club = ?, home_club = ?, team = ?, allergies = ?, food_notes = ?, notes = ?,
       updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
       .run(input.firstName, input.lastName, input.birthDate, input.address, input.email, input.phone,
         input.emergencyPhone, Number(input.isMember), Number(input.isCoach), Number(input.isCaregiver),
-        input.preferredFoot, input.favoriteClub, input.allergies, input.foodNotes, input.notes, participantId);
+        input.preferredFoot, input.favoriteClub, input.homeClub, input.team, input.allergies, input.foodNotes, input.notes, participantId);
     if (result.changes === 0) {
       response.status(404).json({ error: "Teilnehmerprofil nicht gefunden." });
       return;
@@ -3247,6 +3327,7 @@ export function createApplication(options: AppOptions): express.Express {
       SELECT r.id, r.participant_id AS participantId, p.first_name AS firstName, p.last_name AS lastName,
         p.birth_date AS birthDate, p.address, p.email, p.phone, p.emergency_phone AS emergencyPhone,
         p.allergies AS profileAllergies, p.food_notes AS foodNotes, p.notes AS profileNotes,
+        p.home_club AS homeClub, p.team,
         r.registered_at AS registeredAt, r.status, r.payment_status AS paymentStatus, r.paid_at AS paidAt,
         r.skill, r.is_member_at_registration AS isMemberAtRegistration, r.fee_cents AS feeCents,
         r.shirt_size AS shirtSize, r.position, r.allergies, r.notes,
@@ -3275,6 +3356,7 @@ export function createApplication(options: AppOptions): express.Express {
       r.notes AS registrationNotes, p.first_name AS firstName, p.last_name AS lastName,
       p.birth_date AS birthDate, p.email, p.phone, p.emergency_phone AS emergencyPhone,
       p.allergies AS profileAllergies, p.food_notes AS foodNotes, p.notes AS profileNotes,
+      p.home_club AS homeClub, p.team,
       (SELECT br.total_score FROM badge_results br WHERE br.participant_id = r.participant_id
         AND br.camp_id = r.camp_id ORDER BY br.total_score DESC, br.event_date DESC LIMIT 1) AS bestBadgeScore,
       (SELECT br.level FROM badge_results br WHERE br.participant_id = r.participant_id
@@ -3287,21 +3369,24 @@ export function createApplication(options: AppOptions): express.Express {
       position: string; registrationAllergies: string; registrationNotes: string;
       firstName: string; lastName: string; birthDate: string; email: string; phone: string;
       emergencyPhone: string; profileAllergies: string; foodNotes: string; profileNotes: string;
+      homeClub: string; team: string;
       bestBadgeScore: number | null; bestBadgeLevel: string | null;
     }[];
+    const statusLabel = (status: string) => status === "registered" ? "Angemeldet"
+      : status === "waitlist" ? "Warteliste" : "Abgemeldet";
     const rows = [
       ["Nachname", "Vorname", "Alter (Campbeginn)", "Status", "Anmeldedatum", "Mitglied (Anmeldung)",
         "Zahlungsstatus", "Zahlungsdatum", "Gebühr (EUR)", "Skill", "Bestes Abzeichenergebnis",
-        "Trikotgröße", "Lieblingsposition", "E-Mail", "Telefon", "Notfalltelefon",
+        "Trikotgröße", "Lieblingsposition", "Heimatverein", "Mannschaft", "E-Mail", "Telefon", "Notfalltelefon",
         "Allergien (Profil)", "Allergien (Camp)", "Essenshinweise", "Anmerkungen (Profil)", "Anmerkungen (Camp)"],
       ...registrations.map((row) => [
         row.lastName, row.firstName, String(ageOn(row.birthDate, camp.startsOn)),
-        row.status === "registered" ? "Angemeldet" : "Abgemeldet",
+        statusLabel(row.status),
         row.registeredAt.slice(0, 10), row.isMemberAtRegistration ? "Ja" : "Nein",
         row.paymentStatus === "paid" ? "Bezahlt" : "Offen", row.paidAt?.slice(0, 10) ?? "",
         (row.feeCents / 100).toFixed(2).replace(".", ","), String(row.skill),
         row.bestBadgeScore === null ? "" : `${row.bestBadgeScore} Punkte – ${row.bestBadgeLevel ?? ""}`,
-        row.shirtSize, row.position, row.email, row.phone, row.emergencyPhone,
+        row.shirtSize, row.position, row.homeClub, row.team, row.email, row.phone, row.emergencyPhone,
         row.profileAllergies, row.registrationAllergies, row.foodNotes,
         row.profileNotes, row.registrationNotes
       ])
@@ -3542,7 +3627,7 @@ export function createApplication(options: AppOptions): express.Express {
 
   app.post("/api/camps/:id/registrations", requireAuth, requireCsrf, (request, response) => {
     const campId = routeId(request, "id");
-    const parsed = z.object({ participantId: z.string().uuid() }).safeParse(request.body);
+    const parsed = z.object({ participantId: z.string().uuid(), waitlist: z.boolean().optional() }).safeParse(request.body);
     if (!parsed.success) {
       response.status(400).json({ error: "Bitte ein gültiges Teilnehmerprofil auswählen." });
       return;
@@ -3565,24 +3650,26 @@ export function createApplication(options: AppOptions): express.Express {
       return;
     }
     const isMember = participant.is_member === 1;
+    const capacityAvailable = campHasCapacity(db, campId, camp.maxParticipants);
+    if (!capacityAvailable && !parsed.data.waitlist) {
+      response.status(409).json({
+        error: "Das Camp hat sein Teilnehmerkontingent erreicht. Du kannst die Person ausdrücklich nur auf die Warteliste setzen."
+      });
+      return;
+    }
     const id = randomUUID();
     const registeredAt = new Date().toISOString();
+    const waitlist = Boolean(parsed.data.waitlist);
+    const status = waitlist ? "waitlist" : "registered";
     try {
       db.transaction(() => {
-        if (!campHasCapacity(db, campId, camp.maxParticipants)) {
-          throw new RegistrationDecisionError(409, "Das Camp hat sein Teilnehmerkontingent erreicht.");
-        }
         db.prepare(`INSERT INTO registrations
-          (id, participant_id, camp_id, registered_at, is_member_at_registration, fee_cents)
-          VALUES (?, ?, ?, ?, ?, ?)`)
-          .run(id, participant.id, campId, registeredAt, Number(isMember),
+          (id, participant_id, camp_id, registered_at, status, is_member_at_registration, fee_cents)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`)
+          .run(id, participant.id, campId, registeredAt, status, Number(isMember),
             isMember ? camp.member_fee_cents : camp.non_member_fee_cents);
       })();
     } catch (error) {
-      if (error instanceof RegistrationDecisionError) {
-        response.status(error.status).json({ error: error.message });
-        return;
-      }
       if (error instanceof Error && error.message.includes("UNIQUE constraint failed: registrations.participant_id, registrations.camp_id")) {
         response.status(409).json({ error: "Diese Person ist bereits zu diesem Camp angemeldet." });
         return;
@@ -3590,9 +3677,94 @@ export function createApplication(options: AppOptions): express.Express {
       throw error;
     }
     db.prepare("INSERT INTO participant_logs (id, participant_id, event, detail, occurred_at) VALUES (?, ?, ?, ?, ?)")
-      .run(randomUUID(), participant.id, "camp_registration", `Zu Camp „${camp.title}“ angemeldet`, registeredAt);
-    response.status(201).json({ registration: db.prepare("SELECT * FROM registrations WHERE id = ?").get(id) });
+      .run(randomUUID(), participant.id, waitlist ? "waitlist_registration" : "camp_registration",
+        waitlist ? `Auf die Warteliste für Camp „${camp.title}“ gesetzt` : `Zu Camp „${camp.title}“ angemeldet`,
+        registeredAt);
+    response.status(201).json({ registration: db.prepare("SELECT * FROM registrations WHERE id = ?").get(id), waitlisted: waitlist });
   });
+
+  app.post("/api/camps/:campId/waitlist/promote", requireAuth, requireCsrf, asyncRoute(async (request, response) => {
+    const campId = routeId(request, "campId");
+    const parsed = z.object({ registrationId: z.string().uuid() }).safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({ error: "Bitte eine gültige Wartelisten-Anmeldung auswählen." });
+      return;
+    }
+    const registration = db.prepare(`SELECT r.id, r.participant_id AS participantId, r.status,
+      r.is_member_at_registration AS isMember, r.shirt_size AS shirtSize, r.position,
+      r.allergies, r.notes, p.first_name AS childFirstName, p.last_name AS childLastName,
+      p.email AS guardianEmail, p.home_club AS homeClub, p.team,
+      c.title AS campTitle, c.location AS campLocation, c.starts_on AS campStartsOn, c.ends_on AS campEndsOn,
+      c.member_fee_cents, c.non_member_fee_cents, c.logo_file_id AS campLogoFileId,
+      c.bank_transfer_enabled, c.payment_recipient, c.payment_iban, c.payment_bic, c.payment_reference,
+      c.payment_link_label, c.payment_link_url, c.cash_payment
+      FROM registrations r JOIN participants p ON p.id = r.participant_id
+      JOIN camps c ON c.id = r.camp_id
+      WHERE r.id = ? AND r.camp_id = ? AND r.status = 'waitlist'`)
+      .get(parsed.data.registrationId, campId) as {
+        id: string; participantId: string; status: string; isMember: number; shirtSize: string;
+        position: string; allergies: string; notes: string; childFirstName: string; childLastName: string;
+        guardianEmail: string; homeClub: string; team: string; campTitle: string; campLocation: string;
+        campStartsOn: string; campEndsOn: string; member_fee_cents: number; non_member_fee_cents: number;
+        campLogoFileId: string | null; bank_transfer_enabled: number; payment_recipient: string;
+        payment_iban: string; payment_bic: string; payment_reference: string; payment_link_label: string;
+        payment_link_url: string; cash_payment: number;
+      } | undefined;
+    if (!registration) {
+      response.status(404).json({ error: "Wartelisten-Anmeldung nicht gefunden." });
+      return;
+    }
+    const camp = db.prepare("SELECT max_participants AS maxParticipants FROM camps WHERE id = ?")
+      .get(campId) as { maxParticipants: number | null };
+    if (!campHasCapacity(db, campId, camp.maxParticipants)) {
+      response.status(409).json({ error: "Das Camp hat weiterhin kein freies Kontingent. Bitte zuerst eine Abmeldung vornehmen." });
+      return;
+    }
+    const promotedAt = new Date().toISOString();
+    const logo = registration.campLogoFileId ? await readMailLogo(registration.campLogoFileId, fileStore) : undefined;
+    const feeCents = registration.isMember === 1
+      ? registration.member_fee_cents : registration.non_member_fee_cents;
+    const email = registrationWaitlistPromotedEmail({
+      camp_title: registration.campTitle,
+      camp_location: registration.campLocation,
+      camp_starts_on: registration.campStartsOn,
+      camp_ends_on: registration.campEndsOn,
+      child_first_name: registration.childFirstName,
+      child_last_name: registration.childLastName,
+      guardian_name: registration.childFirstName + " " + registration.childLastName,
+      fee_cents: feeCents,
+      bank_transfer_enabled: registration.bank_transfer_enabled,
+      payment_recipient: registration.payment_recipient,
+      payment_iban: registration.payment_iban,
+      payment_bic: registration.payment_bic,
+      payment_reference: registration.payment_reference,
+      payment_link_label: registration.payment_link_label,
+      payment_link_url: registration.payment_link_url,
+      cash_payment: registration.cash_payment
+    }, Boolean(logo), getRegistrationEmailTemplate(db, "waitlistPromoted"));
+    db.transaction(() => {
+      db.prepare("UPDATE registrations SET status = 'registered', registered_at = ? WHERE id = ?")
+        .run(promotedAt, registration.id);
+      db.prepare("UPDATE participants SET home_club = ?, team = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .run(registration.homeClub, registration.team, registration.participantId);
+      db.prepare(`INSERT INTO participant_logs (id, participant_id, event, detail, occurred_at)
+        VALUES (?, ?, 'waitlist_promoted', ?, ?)`)
+        .run(randomUUID(), registration.participantId,
+          `Von der Warteliste für Camp „${registration.campTitle}“ auf einen regulären Platz nachgerückt`, promotedAt);
+      if (registration.guardianEmail) {
+        enqueueEmail(db, {
+          kind: "registration-waitlist-promoted",
+          recipient: registration.guardianEmail,
+          subject: email.subject,
+          body: email.text,
+          html: email.html,
+          inlineLogo: logo?.content,
+          inlineLogoContentType: logo?.contentType
+        });
+      }
+    })();
+    response.json({ promoted: true, registrationId: registration.id });
+  }));
 
   app.get("/api/camps/:id/groups", requireAuth, (request, response) => {
     const campId = routeId(request, "id");
@@ -4704,8 +4876,10 @@ export function createApplication(options: AppOptions): express.Express {
     }
     const uploadToken = ensureGalleryUploadToken(db, campId);
     const settings = db.prepare(`SELECT is_public AS isPublic, show_on_homepage AS showOnHomepage,
-      upload_enabled AS uploadEnabled FROM camp_gallery_settings WHERE camp_id = ?`).get(campId) as {
+      upload_enabled AS uploadEnabled, access_enabled AS accessEnabled, access_code AS accessCode
+      FROM camp_gallery_settings WHERE camp_id = ?`).get(campId) as {
         isPublic: number; showOnHomepage: number; uploadEnabled: number;
+        accessEnabled: number; accessCode: string;
       } | undefined;
     if (!settings) throw new Error("Die Galerie-Einstellungen konnten nicht geladen werden.");
     const images = db.prepare(`SELECT id, original_name AS originalName, title,
@@ -4719,7 +4893,8 @@ export function createApplication(options: AppOptions): express.Express {
       settings: {
         isPublic: Boolean(settings.isPublic),
         showOnHomepage: Boolean(settings.showOnHomepage),
-        uploadEnabled: Boolean(settings.uploadEnabled)
+        uploadEnabled: Boolean(settings.uploadEnabled),
+        accessEnabled: Boolean(settings.accessEnabled)
       },
       uploadUrl: settings.uploadEnabled ? `/?gallery-upload=${encodeURIComponent(campId)}#${uploadToken}` : null,
       publicGalleryUrl: settings.isPublic && camp.isPublic ? `/?gallery=${encodeURIComponent(campId)}` : null
@@ -4745,9 +4920,9 @@ export function createApplication(options: AppOptions): express.Express {
       ? oldToken
       : randomBytes(32).toString("hex");
     db.prepare(`UPDATE camp_gallery_settings SET is_public = ?, show_on_homepage = ?,
-      upload_enabled = ?, upload_token = ? WHERE camp_id = ?`)
+      upload_enabled = ?, upload_token = ?, access_enabled = ?, access_code = ? WHERE camp_id = ?`)
       .run(Number(parsed.data.isPublic), Number(parsed.data.showOnHomepage), Number(parsed.data.uploadEnabled),
-        uploadToken, campId);
+        uploadToken, Number(parsed.data.accessEnabled), parsed.data.accessCode, campId);
     response.json({ settings: parsed.data });
   });
 
@@ -5202,7 +5377,10 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(400).json({ error: parsed.error.issues[0]?.message ?? "Ungültige Anmeldedaten." });
       return;
     }
-    const registration = db.prepare("SELECT id FROM registrations WHERE id = ?").get(registrationId);
+    const registration = db.prepare(`SELECT id, status, payment_status AS paymentStatus,
+      participant_id AS participantId FROM registrations WHERE id = ?`).get(registrationId) as {
+        id: string; status: string; paymentStatus: string; participantId: string;
+      } | undefined;
     if (!registration) {
       response.status(404).json({ error: "Anmeldung nicht gefunden." });
       return;
@@ -5213,7 +5391,8 @@ export function createApplication(options: AppOptions): express.Express {
       payment_status = ?, paid_at = ? WHERE id = ?`)
       .run(input.skill, input.shirtSize, input.position, input.allergies, input.notes,
         input.paymentStatus, paidAt, registrationId);
-    response.json({ id: registrationId, paymentStatus: input.paymentStatus, paidAt });
+    const paymentMailSent = sendPaymentConfirmationMail(db, registrationMailer, registration.participantId, registrationId);
+    response.json({ id: registrationId, paymentStatus: input.paymentStatus, paidAt, confirmationSent: paymentMailSent });
   });
 
   app.patch("/api/registrations/:id/payment", requireAuth, requireCsrf, (request, response) => {
@@ -5223,8 +5402,8 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(400).json({ error: "Bitte einen gültigen Zahlungsstatus übermitteln." });
       return;
     }
-    const registration = db.prepare("SELECT status FROM registrations WHERE id = ?")
-      .get(registrationId) as { status: string } | undefined;
+    const registration = db.prepare("SELECT status, payment_status AS paymentStatus, participant_id AS participantId FROM registrations WHERE id = ?")
+      .get(registrationId) as { status: string; paymentStatus: string; participantId: string } | undefined;
     if (!registration) {
       response.status(404).json({ error: "Anmeldung nicht gefunden." });
       return;
@@ -5233,10 +5412,14 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(409).json({ error: "Für eine abgemeldete Person kann der Zahlungsstatus nicht geändert werden." });
       return;
     }
+    const wasPaid = registration.paymentStatus === "paid";
     const paidAt = parsed.data.paid ? new Date().toISOString() : null;
     db.prepare("UPDATE registrations SET payment_status = ?, paid_at = ? WHERE id = ?")
       .run(parsed.data.paid ? "paid" : "open", paidAt, registrationId);
-    response.json({ id: registrationId, paymentStatus: parsed.data.paid ? "paid" : "open", paidAt });
+    const paymentMailSent = parsed.data.paid && !wasPaid
+      ? sendPaymentConfirmationMail(db, registrationMailer, registration.participantId, registrationId)
+      : false;
+    response.json({ id: registrationId, paymentStatus: parsed.data.paid ? "paid" : "open", paidAt, confirmationSent: paymentMailSent });
   });
 
   app.post("/api/registrations/:id/cancel", requireAuth, requireCsrf, (request, response) => {
@@ -5670,6 +5853,171 @@ function registrationReceiptEmail(
   return registrationTemplateMessage(template, hasLogo, values);
 }
 
+function registrationWaitlistEmail(
+  input: z.infer<typeof publicRegistrationRequestInput>,
+  camp: { title: string; location: string; startsOn: string; endsOn: string },
+  hasLogo: boolean,
+  template: RegistrationEmailTemplate
+): Omit<RegistrationEmail, "to" | "attachments"> {
+  const values = {
+    guardianName: input.guardianName,
+    childName: `${input.childFirstName} ${input.childLastName}`,
+    campTitle: camp.title,
+    campLocation: camp.location,
+    campStartsOn: formatGermanDate(camp.startsOn),
+    campEndsOn: formatGermanDate(camp.endsOn)
+  };
+  return registrationTemplateMessage(template, hasLogo, values);
+}
+
+function registrationPaymentEmail(
+  registration: {
+    camp_title: string; camp_location: string; camp_starts_on: string; camp_ends_on: string;
+    child_first_name: string; child_last_name: string; guardian_name: string;
+    fee_cents: number; shirt_size: string; shirt_available: number; position: string;
+    preferred_foot: string; favorite_club: string; home_club: string; team: string;
+    is_member: number; allergies: string; food_notes: string; notes: string;
+  },
+  hasLogo: boolean,
+  template: RegistrationEmailTemplate
+): Omit<RegistrationEmail, "to" | "attachments"> {
+  const valueOrDash = (value: string) => value || "Keine Angabe";
+  const fee = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" })
+    .format(registration.fee_cents / 100);
+  const personalDetails: [string, string][] = [
+    ["Kind", `${registration.child_first_name} ${registration.child_last_name}`],
+    ["Sorgeberechtigte/r", registration.guardian_name],
+    ...(registration.shirt_available ? [["Trikotgröße", valueOrDash(registration.shirt_size)] as [string, string]] : []),
+    ["Lieblingsposition", valueOrDash(registration.position)],
+    ["Lieblingsfuß", valueOrDash(registration.preferred_foot)],
+    ["Lieblingsverein", valueOrDash(registration.favorite_club)],
+    ["Heimatverein", valueOrDash(registration.home_club)],
+    ["Mannschaft", valueOrDash(registration.team)],
+    ["Vereinsmitglied", registration.is_member === 1 ? "Ja" : "Nein"],
+    ["Allergien", valueOrDash(registration.allergies)],
+    ["Essenshinweise", valueOrDash(registration.food_notes)],
+    ["Weitere Hinweise", valueOrDash(registration.notes)]
+  ];
+  const values = {
+    guardianName: registration.guardian_name,
+    childName: `${registration.child_first_name} ${registration.child_last_name}`,
+    campTitle: registration.camp_title,
+    campLocation: registration.camp_location,
+    campStartsOn: formatGermanDate(registration.camp_starts_on),
+    campEndsOn: formatGermanDate(registration.camp_ends_on),
+    fee,
+    registrationDetails: personalDetails.map(([label, value]) => `${label}: ${value}`).join("\n")
+  };
+  return registrationTemplateMessage(template, hasLogo, values);
+}
+
+function sendPaymentConfirmationMail(
+  db: Database.Database,
+  mailer: RegistrationMailer | undefined,
+  participantId: string,
+  registrationId: string
+): boolean {
+  if (!mailer) return false;
+  const registration = db.prepare(`SELECT r.id, r.camp_id AS campId, r.participant_id AS participantId,
+    r.fee_cents AS feeCents, r.shirt_size AS shirtSize, r.position,
+    r.is_member_at_registration AS isMember, r.allergies, r.notes,
+    p.first_name AS childFirstName, p.last_name AS childLastName,
+    COALESCE(NULLIF(trim(rr.guardian_name), ''), p.first_name) AS guardianName,
+    COALESCE(NULLIF(trim(rr.guardian_email), ''), p.email) AS guardianEmail,
+    p.phone AS guardianPhone,
+    c.title AS campTitle, c.location AS campLocation, c.starts_on AS campStartsOn, c.ends_on AS campEndsOn,
+    c.shirt_available AS shirtAvailable, c.logo_file_id AS campLogoFileId,
+    c.bank_transfer_enabled, c.payment_recipient, c.payment_iban, c.payment_bic, c.payment_reference,
+    c.payment_link_label, c.payment_link_url, c.cash_payment
+    FROM registrations r JOIN participants p ON p.id = r.participant_id
+    JOIN camps c ON c.id = r.camp_id
+    LEFT JOIN registration_requests rr ON rr.registration_id = r.id AND rr.status = 'approved'
+    WHERE r.id = ?`)
+    .get(registrationId) as {
+      id: string; campId: string; participantId: string; feeCents: number; shirtSize: string;
+      position: string; isMember: number; allergies: string; notes: string;
+      childFirstName: string; childLastName: string; guardianName: string; guardianEmail: string;
+      guardianPhone: string; campTitle: string; campLocation: string; campStartsOn: string; campEndsOn: string;
+      shirtAvailable: number; campLogoFileId: string | null;
+      bank_transfer_enabled: number; payment_recipient: string; payment_iban: string;
+      payment_bic: string; payment_reference: string; payment_link_label: string;
+      payment_link_url: string; cash_payment: number;
+    } | undefined;
+  if (!registration?.guardianEmail) return false;
+  const email = registrationPaymentEmail({
+    camp_title: registration.campTitle,
+    camp_location: registration.campLocation,
+    camp_starts_on: registration.campStartsOn,
+    camp_ends_on: registration.campEndsOn,
+    child_first_name: registration.childFirstName,
+    child_last_name: registration.childLastName,
+    guardian_name: registration.guardianName,
+    fee_cents: registration.feeCents,
+    shirt_size: registration.shirtSize,
+    shirt_available: registration.shirtAvailable,
+    position: registration.position,
+    preferred_foot: "",
+    favorite_club: "",
+    home_club: "",
+    team: "",
+    is_member: registration.isMember,
+    allergies: registration.allergies,
+    food_notes: "",
+    notes: registration.notes
+  }, Boolean(registration.campLogoFileId), getRegistrationEmailTemplate(db, "payment"));
+  enqueueEmail(db, {
+    kind: "registration-payment",
+    recipient: registration.guardianEmail,
+    subject: email.subject,
+    body: email.text,
+    html: email.html
+  });
+  const occurredAt = new Date().toISOString();
+  db.prepare(`INSERT INTO participant_logs (id, participant_id, event, detail, occurred_at)
+    VALUES (?, ?, 'payment_received', ?, ?)`)
+    .run(randomUUID(), participantId, "Zahlungseingang bestätigt & Bestätigungs-E-Mail in Warteschlange", occurredAt);
+  return true;
+}
+
+function registrationWaitlistPromotedEmail(
+  registration: {
+    camp_title: string; camp_location: string; camp_starts_on: string; camp_ends_on: string;
+    child_first_name: string; child_last_name: string; guardian_name: string;
+    fee_cents: number; bank_transfer_enabled: number; payment_recipient: string;
+    payment_iban: string; payment_bic: string; payment_reference: string;
+    payment_link_label: string; payment_link_url: string; cash_payment: number;
+  },
+  hasLogo: boolean,
+  template: RegistrationEmailTemplate
+): Omit<RegistrationEmail, "to" | "attachments"> {
+  const fee = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" })
+    .format(registration.fee_cents / 100);
+  const paymentMethods: string[] = [];
+  if (registration.bank_transfer_enabled) {
+    paymentMethods.push(
+      `Überweisung:\nEmpfänger: ${registration.payment_recipient}\nIBAN: ${registration.payment_iban}\n` +
+      `BIC: ${registration.payment_bic}\nVerwendungszweck: ${registration.payment_reference}`
+    );
+  }
+  if (registration.payment_link_url) {
+    paymentMethods.push(`${registration.payment_link_label}: ${registration.payment_link_url}`);
+  }
+  if (registration.cash_payment) {
+    paymentMethods.push("Barzahlung am ersten Camptag möglich.");
+  }
+  const values = {
+    guardianName: registration.guardian_name,
+    childName: `${registration.child_first_name} ${registration.child_last_name}`,
+    campTitle: registration.camp_title,
+    campLocation: registration.camp_location,
+    campStartsOn: formatGermanDate(registration.camp_starts_on),
+    campEndsOn: formatGermanDate(registration.camp_ends_on),
+    fee,
+    paymentDetails: paymentMethods.length ? paymentMethods.join("\n\n") : "Keine Zahlungsinformationen hinterlegt."
+  };
+  return registrationTemplateMessage(template, hasLogo, values);
+}
+
 interface RegistrationRequestEmailData {
   camp_title: string;
   camp_location: string;
@@ -5874,7 +6222,8 @@ function escapeEmailHtml(value: string): string {
 }
 
 function registrationEmailType(value: string | string[] | undefined): RegistrationEmailType | undefined {
-  return value === "receipt" || value === "approved" || value === "rejected" ? value : undefined;
+  return value === "receipt" || value === "approved" || value === "rejected" ||
+    value === "payment" || value === "waitlist" || value === "waitlistPromoted" ? value : undefined;
 }
 
 function getRegistrationEmailTemplate(db: Database.Database, type: RegistrationEmailType): RegistrationEmailTemplate {
@@ -5987,7 +6336,7 @@ function newsletterActionPage(message: string, action: string, hiddenFields: str
 function enqueueRegistrationEmail(
   db: Database.Database,
   requestId: string,
-  emailType: "receipt" | "approved" | "rejected",
+  emailType: RegistrationEmailType,
   recipient: string,
   email: Omit<RegistrationEmail, "to" | "attachments">,
   createdAt: string,
@@ -5999,13 +6348,22 @@ function enqueueRegistrationEmail(
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(randomUUID(), requestId, emailType, recipient, email.subject, email.text, email.html ?? "",
       logo?.content ?? null, logo?.contentType ?? null, createdAt, createdAt);
+  enqueueEmail(db, {
+    kind: `registration-${emailType}`,
+    recipient,
+    subject: email.subject,
+    body: email.text,
+    html: email.html,
+    inlineLogo: logo?.content,
+    inlineLogoContentType: logo?.contentType
+  });
 }
 
 async function deliverRegistrationEmail(
   db: Database.Database,
   mailer: RegistrationMailer | undefined,
   requestId: string,
-  emailType: "receipt" | "approved" | "rejected"
+  emailType: RegistrationEmailType
 ): Promise<boolean> {
   const email = db.prepare(`SELECT id, recipient, subject, body, html_body,
       inline_logo, inline_logo_content_type, status,
@@ -7480,6 +7838,8 @@ function toParticipantDto(person: ParticipantRecord) {
     isCaregiver: person.is_caregiver === 1,
     preferredFoot: person.preferred_foot,
     favoriteClub: person.favorite_club,
+    homeClub: person.home_club,
+    team: person.team,
     allergies: person.allergies,
     foodNotes: person.food_notes,
     notes: person.notes,

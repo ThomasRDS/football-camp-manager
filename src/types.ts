@@ -58,6 +58,8 @@ export interface ParticipantRecord {
   allergies: string;
   food_notes: string;
   notes: string;
+  home_club: string;
+  team: string;
   created_at: string;
   updated_at: string;
 }
