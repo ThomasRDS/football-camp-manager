@@ -1121,10 +1121,8 @@ async function renderPublicTournament(token) {
       addMatchGroup(`day-${match.round}`, `Spieltag ${match.round}`, match);
     }
   } else if (tournament.system === "worldCup") {
-    const groupName = new Map(tournament.groups.map((group) => [group.groupNumber, group.name]));
     for (const match of tournament.matches.filter((item) => item.bracket === "groups")) {
-      const name = groupName.get(match.groupNumber) ?? `Gruppe ${match.groupNumber}`;
-      addMatchGroup(`group-${match.groupNumber}-${match.round}`, `${name} · Spieltag ${match.round}`, match);
+      addMatchGroup(`day-${match.round}`, `Spieltag ${match.round}`, match);
     }
   }
   const knockout = tournament.system === "roundRobin"
@@ -1157,15 +1155,18 @@ async function renderPublicTournament(token) {
   let phaseIndex = 0;
   const phases = [...matchGroups.values()].map(({ title, matches }) => {
     const currentPhase = phaseIndex++;
+    const isWorldCup = tournament.system === "worldCup" && title.startsWith("Spieltag");
+    const groupName = new Map(tournament.groups.map((group) => [group.groupNumber, group.name]));
     const rows = matches.map((match) => `<tr data-phase="${currentPhase}"
       data-team-search="${escapeHtml(`${match.homeTeam} ${match.awayTeam}`.toLocaleLowerCase("de"))}">
       <td>${match.number}</td>
+      ${isWorldCup ? `<td>${match.groupNumber ? groupName.get(match.groupNumber) || `Gruppe ${match.groupNumber}` : "–"}</td>` : ""}
       <td>${match.scheduledAt ? dateTimeLocal(match.scheduledAt) : "–"}</td>
       <td>${escapeHtml(match.homeTeam)}</td>
       <td class="public-match-score"><strong>${match.homeScore === null ? "– : –" : `${match.homeScore} : ${match.awayScore}`}</strong></td>
       <td>${escapeHtml(match.awayTeam)}</td><td>${match.court}</td></tr>`).join("");
     return `<section class="public-match-phase"><h3>${escapeHtml(title)}</h3><div class="table-wrap">
-      <table class="public-match-table"><thead><tr><th>Nr.</th><th>Uhrzeit</th><th>Heim</th><th>Ergebnis</th><th>Gast</th><th>Platz</th></tr></thead>
+      <table class="public-match-table"><thead><tr><th>Nr.</th>${isWorldCup ? "<th>Gruppe</th>" : ""}<th>Uhrzeit</th><th>Heim</th><th>Ergebnis</th><th>Gast</th><th>Platz</th></tr></thead>
       <tbody>${rows}</tbody></table></div></section>`;
   }).join("");
   const phaseOptions = [...matchGroups.values()].map(({ title }, index) =>
