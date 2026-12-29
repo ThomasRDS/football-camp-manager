@@ -335,6 +335,8 @@ function renderWorldCupGroups(tournament) {
     <button class="button primary" type="submit">K.-o.-Phase vorbereiten</button>
   </form>` : "";
   return `<div class="world-cup-groups"><h3>Gruppenphase · ${tournament.groups.length} Gruppen</h3>
+    ${!tournament.knockoutStarted && tournament.matches.filter(m => m.bracket === "groups").some(m => m.homeScore === null || m.awayScore === null) ?
+      `<button type="button" class="button" id="open-group-assignment-modal">Gruppenzugehörigkeit ändern</button>` : ""}
     ${groupPanels || `<p class="muted">Die Gruppen werden mit dem Spielplan erzeugt.</p>`}
     ${transition}
     ${tournament.knockoutStarted ? `<section class="panel"><h3>K.-o.-Phase</h3>
@@ -2074,6 +2076,8 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
         `<li>${escapeHtml(player.firstName)} ${escapeHtml(player.lastName)}</li>`).join("")}</ul></article>`).join("")}</div></section>`}
     ${!tournament.matches.length ? `<button class="button primary" id="generate-standalone-matches">${tournament.system === "worldCup" ? "Gruppen- und Spielplan als Entwurf erzeugen" : "Spielplan erzeugen"}</button>` : ""}
     ${tournament.system === "worldCup" ? `<section class="world-cup-groups"><h2>Gruppenphase · ${tournament.groups.length} Gruppen</h2>
+      ${!tournament.knockoutStarted && tournament.matches.filter(m => m.bracket === "groups").some(m => m.homeScore === null || m.awayScore === null) ?
+        `<button type="button" class="button" id="open-standalone-group-assignment-modal">Gruppenzugehörigkeit ändern</button>` : ""}
       ${!tournament.planConfirmed && tournament.matches.length ? `<div class="panel"><h3>Turnierplan prüfen</h3>
         <p>Du kannst Teams zwischen den Gruppen tauschen und den optionalen Kader noch bearbeiten. Ergebnisse sind erst nach der Bestätigung möglich.</p>
         <button class="button primary" type="button" id="confirm-standalone-plan">Turnierplan bestätigen</button></div>` : ""}
@@ -2255,6 +2259,9 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
       await api(`/api/tournaments/${tournamentId}/confirm-plan`, { method: "POST", body: "{}" });
       await renderStandaloneTournaments(tournamentId);
     } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelector("#open-standalone-group-assignment-modal")?.addEventListener("click", () => {
+    openStandaloneGroupAssignmentModal(tournamentId, tournament);
   });
   document.querySelector("#standalone-start-knockout")?.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -4371,7 +4378,10 @@ async function renderCampTournaments(campId, tournamentId = null) {
           </form>
           <form id="new-tournament-team" class="panel"><h3>Team hinzufügen</h3><div class="field"><label for="new-team-name">Teamname</label><input id="new-team-name" name="name" maxlength="80" required></div><button class="button primary" type="submit">Team hinzufügen</button></form>
         </section>`}
-        <section class="toolbar"><h3>Teams und Spieler/innen</h3></section>
+        <section class="toolbar"><h3>Teams und Spieler/innen</h3>
+          ${!tournament.matches.length || tournament.matches.some(m => m.homeScore === null || m.awayScore === null) ?
+            `<button type="button" class="button" id="open-player-assignment-modal" data-tournament-id="${tournamentId}" data-camp-id="${campId}">Spieler zuweisen</button>` : ""}
+        </section>
         ${tournament.teams.length ? `<div class="grid">${tournament.teams.map((team) => `<article class="card tournament-team" data-team-id="${team.id}">
           ${tournament.matches.length ? `<h3>${escapeHtml(team.name)}</h3>` : `<form class="rename-tournament-team actions"><input name="name" maxlength="80" required value="${escapeHtml(team.name)}" aria-label="Teamname">
             <button class="button" type="submit">Name speichern</button><button class="button danger delete-tournament-team" type="button" data-id="${team.id}">Team löschen</button></form>`}
@@ -4509,6 +4519,9 @@ async function renderCampTournaments(campId, tournamentId = null) {
         showNotice(error.message, true);
       }
     });
+    document.querySelector("#open-group-assignment-modal")?.addEventListener("click", () => {
+      openGroupAssignmentModal(tournamentId, campId, tournament);
+    });
     document.querySelector("#import-groups-form")?.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (tournament.teams.length && !await confirmDialog("Der Import ersetzt alle derzeitigen Turnierteams und ihre Aufstellungen. Fortfahren?")) return;
@@ -4561,6 +4574,9 @@ async function renderCampTournaments(campId, tournamentId = null) {
         await renderCampTournaments(campId, tournamentId);
       } catch (error) { showNotice(error.message, true); }
     }));
+    document.querySelector("#open-player-assignment-modal")?.addEventListener("click", () => {
+      openPlayerAssignmentModal(tournamentId, campId, tournament);
+    });
     document.querySelector("#generate-tournament-matches").addEventListener("click", async () => {
       if (!await confirmDialog("Den Spielplan jetzt erzeugen? Teams und Aufstellungen können danach nicht mehr geändert werden.")) return;
       try {
@@ -5472,5 +5488,229 @@ if (beamerRoute) {
 } else {
   loadSession().catch((error) => {
     appRoot.innerHTML = `<div class="panel"><h1>Anwendung nicht erreichbar</h1><p>${escapeHtml(error.message)}</p></div>`;
+  });
+}
+
+// Modal für nachträgliche Spieler-Zuweisung zu Camp-Turnieren
+function openPlayerAssignmentModal(tournamentId, campId, tournament) {
+  const contentHtml = `
+    <div class="player-assignment-modal">
+      <p class="muted">Weise Spielern aus dem Teilnehmerpool die Teams zu. Änderungen sind erst nach dem ersten Spielergebnis gesperrt.</p>
+      <div class="player-assignment-teams">
+        ${tournament.teams.map(team => `
+          <div class="player-assignment-team" data-team-id="${team.id}">
+            <h4>${escapeHtml(team.name)}</h4>
+            <ul class="player-assignment-members">
+              ${team.members.map(member => `
+                <li data-registration-id="${member.registrationId}">
+                  ${escapeHtml(member.lastName)}, ${escapeHtml(member.firstName)}
+                  <button type="button" class="text-link remove-assignment" data-team-id="${team.id}" data-registration-id="${member.registrationId}">Entfernen</button>
+                </li>
+              `).join("") || "<li class='muted'>Keine Spieler zugewiesen</li>"}
+            </ul>
+            ${tournament.candidates.length ? `
+              <form class="add-assignment-form" data-team-id="${team.id}">
+                <select name="registrationId" required>
+                  <option value="">Spieler wählen</option>
+                  ${tournament.candidates.map(c => `<option value="${c.registrationId}">${escapeHtml(c.lastName)}, ${escapeHtml(c.firstName)}</option>`).join("")}
+                </select>
+                <button type="submit" class="button">Hinzufügen</button>
+              </form>
+            ` : "<p class='muted'>Alle Spieler bereits zugewiesen.</p>"}
+          </div>
+        `).join("")}
+      </div>
+    </div>
+  `;
+
+  const dialog = openEditDialog({
+    title: "Spieler den Teams zuweisen",
+    contentHtml,
+    submitLabel: "Schließen",
+    onSubmit: async () => {
+      // Modal schließen, Änderungen wurden bereits sofort gespeichert
+    }
+  });
+
+  // Event-Listener für Hinzufügen
+  dialog.querySelectorAll(".add-assignment-form").forEach(form => {
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const teamId = form.dataset.teamId;
+      const registrationId = new FormData(form).get("registrationId");
+      try {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/teams/${teamId}/members`, {
+          method: "POST",
+          body: JSON.stringify({ registrationId })
+        });
+        showNotice("Spieler hinzugefügt.");
+        dialog.close();
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) {
+        showNotice(error.message, true);
+      }
+    });
+  });
+
+  // Event-Listener für Entfernen
+  dialog.querySelectorAll(".remove-assignment").forEach(button => {
+    button.addEventListener("click", async () => {
+      const teamId = button.dataset.teamId;
+      const registrationId = button.dataset.registrationId;
+      try {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/teams/${teamId}/members/${registrationId}`, {
+          method: "DELETE"
+        });
+        showNotice("Spieler entfernt.");
+        dialog.close();
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) {
+        showNotice(error.message, true);
+      }
+    });
+  });
+}
+
+// Modal für nachträgliche Änderung der Gruppenzugehörigkeit (WM-Modus)
+function openGroupAssignmentModal(tournamentId, campId, tournament) {
+  const groups = tournament.groups;
+  const teams = tournament.teams;
+  
+  // Erstelle eine Map von Team-ID zu aktueller Gruppe
+  const teamToGroup = new Map();
+  groups.forEach(group => {
+    group.standings.forEach(team => {
+      teamToGroup.set(team.teamId, group.groupNumber);
+    });
+  });
+
+  const contentHtml = `
+    <div class="group-assignment-modal">
+      <p class="muted">Passe die Gruppeneinteilung an. Änderungen sind erst nach dem ersten Spielergebnis gesperrt.</p>
+      <form id="group-assignment-form">
+        ${groups.map((group, groupIndex) => `
+          <div class="group-assignment-group" data-group-number="${group.groupNumber}">
+            <h4>${escapeHtml(group.name)}</h4>
+            <div class="group-assignment-teams">
+              ${group.standings.map(team => `
+                <div class="group-assignment-team" data-team-id="${team.teamId}">
+                  <span>${escapeHtml(team.name)}</span>
+                  <select name="team-${team.teamId}" aria-label="Gruppe für ${escapeHtml(team.name)}">
+                    ${groups.map(g => `<option value="${g.groupNumber}" ${g.groupNumber === group.groupNumber ? "selected" : ""}>${escapeHtml(g.name)}</option>`).join("")}
+                  </select>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        `).join("")}
+        <div class="form-actions">
+          <button type="submit" class="button primary">Gruppenzugehörigkeit speichern</button>
+        </div>
+      </form>
+    </div>
+  `;
+
+  const dialog = openEditDialog({
+    title: "Gruppenzugehörigkeit ändern",
+    contentHtml,
+    submitLabel: "Schließen",
+    onSubmit: async (form) => {
+      // sammle die neue Gruppeneinteilung
+      const assignments = [];
+      teams.forEach(team => {
+        const select = form.querySelector(`select[name="team-${team.id}"]`);
+        if (select) {
+          assignments.push({ teamId: team.id, groupNumber: Number(select.value) });
+        }
+      });
+
+      // Gruppiere nach Gruppe
+      const newGroups = groups.map(() => []);
+      assignments.forEach(({ teamId, groupNumber }) => {
+        const groupIndex = groupNumber - 1;
+        if (groupIndex >= 0 && groupIndex < newGroups.length) {
+          newGroups[groupIndex].push(teamId);
+        }
+      });
+
+      try {
+        await api(`/api/tournaments/${tournamentId}/groups`, {
+          method: "PUT",
+          body: JSON.stringify({ groups: newGroups })
+        });
+        showNotice("Gruppenzugehörigkeit gespeichert.");
+        dialog.close();
+        await renderCampTournaments(campId, tournamentId);
+      } catch (error) {
+        showNotice(error.message, true);
+      }
+    }
+  });
+}
+
+// Modal für nachträgliche Änderung der Gruppenzugehörigkeit (eigenständige Turniere)
+function openStandaloneGroupAssignmentModal(tournamentId, tournament) {
+  const groups = tournament.groups;
+  const teams = tournament.teams;
+
+  const contentHtml = `
+    <div class="group-assignment-modal">
+      <p class="muted">Passe die Gruppeneinteilung an. Änderungen sind erst nach dem ersten Spielergebnis gesperrt.</p>
+      <form id="standalone-group-assignment-form">
+        ${groups.map((group) => `
+          <div class="group-assignment-group" data-group-number="${group.groupNumber}">
+            <h4>${escapeHtml(group.name)}</h4>
+            <div class="group-assignment-teams">
+              ${group.standings.map(team => `
+                <div class="group-assignment-team" data-team-id="${team.teamId}">
+                  <span>${escapeHtml(team.name)}</span>
+                  <select name="team-${team.teamId}" aria-label="Gruppe für ${escapeHtml(team.name)}">
+                    ${groups.map(g => `<option value="${g.groupNumber}" ${g.groupNumber === group.groupNumber ? "selected" : ""}>${escapeHtml(g.name)}</option>`).join("")}
+                  </select>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+        `).join("")}
+        <div class="form-actions">
+          <button type="submit" class="button primary">Gruppenzugehörigkeit speichern</button>
+        </div>
+      </form>
+    </div>
+  `;
+
+  const dialog = openEditDialog({
+    title: "Gruppenzugehörigkeit ändern",
+    contentHtml,
+    submitLabel: "Schließen",
+    onSubmit: async (form) => {
+      const assignments = [];
+      teams.forEach(team => {
+        const select = form.querySelector(`select[name="team-${team.id}"]`);
+        if (select) {
+          assignments.push({ teamId: team.id, groupNumber: Number(select.value) });
+        }
+      });
+
+      const newGroups = groups.map(() => []);
+      assignments.forEach(({ teamId, groupNumber }) => {
+        const groupIndex = groupNumber - 1;
+        if (groupIndex >= 0 && groupIndex < newGroups.length) {
+          newGroups[groupIndex].push(teamId);
+        }
+      });
+
+      try {
+        await api(`/api/tournaments/${tournamentId}/groups`, {
+          method: "PUT",
+          body: JSON.stringify({ groups: newGroups })
+        });
+        showNotice("Gruppenzugehörigkeit gespeichert.");
+        dialog.close();
+        await renderStandaloneTournaments(tournamentId);
+      } catch (error) {
+        showNotice(error.message, true);
+      }
+    }
   });
 }

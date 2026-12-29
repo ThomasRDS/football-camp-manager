@@ -1662,13 +1662,11 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(404).json({ error: "Eigenständiges Turnier nicht gefunden." });
       return;
     }
-    const plan = db.prepare(`SELECT plan_confirmed AS planConfirmed FROM tournaments WHERE id = ?`)
-      .get(tournamentId) as { planConfirmed: number };
-    const hasMatches = Boolean(db.prepare("SELECT 1 FROM tournament_matches WHERE tournament_id = ? LIMIT 1").get(tournamentId));
     const hasResults = Boolean(db.prepare(`SELECT 1 FROM tournament_matches WHERE tournament_id = ?
       AND (home_score IS NOT NULL OR away_score IS NOT NULL) LIMIT 1`).get(tournamentId));
-    if (hasMatches && (plan.planConfirmed || hasResults)) {
-      response.status(409).json({ error: "Spieler können nach der Bestätigung des Turnierplans oder nach dem ersten Ergebnis nicht mehr geändert werden." });
+    // Spieler können nach dem ersten Ergebnis nicht mehr geändert werden
+    if (hasResults) {
+      response.status(409).json({ error: "Spieler können nach dem ersten Spielergebnis nicht mehr geändert werden." });
       return;
     }
     const playerCount = (db.prepare("SELECT COUNT(*) AS count FROM tournament_players WHERE tournament_id = ?")
@@ -1695,10 +1693,9 @@ export function createApplication(options: AppOptions): express.Express {
     }
     const plan = db.prepare("SELECT plan_confirmed AS planConfirmed FROM tournaments WHERE id = ?")
       .get(tournamentId) as { planConfirmed: number };
-    const hasMatches = Boolean(db.prepare("SELECT 1 FROM tournament_matches WHERE tournament_id = ? LIMIT 1").get(tournamentId));
     const hasResults = Boolean(db.prepare(`SELECT 1 FROM tournament_matches WHERE tournament_id = ?
       AND (home_score IS NOT NULL OR away_score IS NOT NULL) LIMIT 1`).get(tournamentId));
-    if (hasMatches && (plan.planConfirmed || hasResults)) {
+    if (plan.planConfirmed || hasResults) {
       response.status(409).json({ error: "Spieler können nach der Bestätigung des Turnierplans oder nach dem ersten Ergebnis nicht mehr geändert werden." });
       return;
     }
@@ -1888,6 +1885,7 @@ export function createApplication(options: AppOptions): express.Express {
   });
 
   app.put("/api/tournaments/:id/groups", requireAuth, requireCsrf, (request, response) => {
+    // Erlaubt nachträgliche Änderung der Gruppenzugehörigkeit vor dem ersten Spielergebnis
     const tournamentId = routeId(request, "id");
     const parsed = z.object({
       groups: z.array(z.array(z.string().uuid()).min(2).max(16)).min(1).max(16)
@@ -1912,7 +1910,7 @@ export function createApplication(options: AppOptions): express.Express {
     const hasResults = Boolean(db.prepare(`SELECT 1 FROM tournament_matches WHERE tournament_id = ?
       AND (home_score IS NOT NULL OR away_score IS NOT NULL) LIMIT 1`).get(tournamentId));
     if (hasResults) {
-      response.status(409).json({ error: "Gruppen können nach dem ersten Spielergebnis nicht mehr geändert werden." });
+      response.status(409).json({ error: "Gruppenzugehörigkeit kann nach dem ersten Spielergebnis nicht mehr geändert werden." });
       return;
     }
     const teams = db.prepare("SELECT id FROM tournament_teams WHERE tournament_id = ? ORDER BY team_order")
@@ -4275,10 +4273,6 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(404).json({ error: "Turnier oder Team nicht gefunden." });
       return;
     }
-    if (db.prepare("SELECT 1 FROM tournament_matches WHERE tournament_id = ?").get(tournamentId)) {
-      response.status(409).json({ error: "Mitglieder können nach der Spielgenerierung nicht mehr geändert werden." });
-      return;
-    }
     const registration = db.prepare("SELECT id FROM registrations WHERE id = ? AND camp_id = ? AND status = 'registered'")
       .get(parsed.data.registrationId, campId);
     if (!registration) {
@@ -4296,6 +4290,12 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(409).json({ error: "Diese Person ist bereits Mitglied eines Teams in diesem Turnier." });
       return;
     }
+    const hasResults = Boolean(db.prepare(`SELECT 1 FROM tournament_matches WHERE tournament_id = ?
+      AND (home_score IS NOT NULL OR away_score IS NOT NULL) LIMIT 1`).get(tournamentId));
+    if (hasResults) {
+      response.status(409).json({ error: "Spielerzuweisungen können nach dem ersten Spielergebnis nicht mehr geändert werden." });
+      return;
+    }
     const memberOrder = (db.prepare("SELECT COALESCE(MAX(member_order), -1) + 1 AS nextOrder FROM tournament_team_members WHERE team_id = ?")
       .get(teamId) as { nextOrder: number }).nextOrder;
     db.prepare("INSERT INTO tournament_team_members (team_id, registration_id, member_order) VALUES (?, ?, ?)")
@@ -4310,8 +4310,10 @@ export function createApplication(options: AppOptions): express.Express {
       response.status(404).json({ error: "Turnier nicht gefunden." });
       return;
     }
-    if (db.prepare("SELECT 1 FROM tournament_matches WHERE tournament_id = ?").get(tournamentId)) {
-      response.status(409).json({ error: "Mitglieder können nach der Spielgenerierung nicht mehr geändert werden." });
+    const hasResults = Boolean(db.prepare(`SELECT 1 FROM tournament_matches WHERE tournament_id = ?
+      AND (home_score IS NOT NULL OR away_score IS NOT NULL) LIMIT 1`).get(tournamentId));
+    if (hasResults) {
+      response.status(409).json({ error: "Spielerzuweisungen können nach dem ersten Spielergebnis nicht mehr geändert werden." });
       return;
     }
     db.prepare("DELETE FROM tournament_team_members WHERE team_id = ? AND registration_id = ?")
