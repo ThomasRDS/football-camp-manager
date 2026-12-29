@@ -3313,19 +3313,21 @@ async function renderCampAttendance(campId, selectedDate = null) {
           </div>
         </details>`).join("")}
       </div>` : `<div class="panel empty">Für diesen Tag sind keine aktiven Teilnehmenden angemeldet.</div>`}
-      ${result.staff?.length ? `<section class="toolbar"><h2>Trainer und Betreuer</h2></section>
-      <div class="table-wrap attendance-table-wrap"><table class="attendance-roster"><thead><tr>
-        <th>Name</th><th>Rolle</th><th>Status</th><th>Letzter Eintrag</th><th>Aktion</th>
+      <section class="toolbar"><h2>Trainer und Betreuer</h2>
+        <button type="button" class="button" id="add-camp-staff">Trainer/Betreuer zum Camp hinzufügen</button></section>
+      ${result.staff?.length ? `<div class="table-wrap attendance-table-wrap"><table class="attendance-roster"><thead><tr>
+        <th>Name</th><th>Rolle</th><th>Status</th><th>Letzter Eintrag</th><th></th>
       </tr></thead><tbody>
         ${result.staff.map((person) => `<tr>
           <td data-label="Name"><strong>${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</strong></td>
-          <td data-label="Rolle">${person.isCoach ? "Trainer/in" : "Betreuer/in"}</td>
+          <td data-label="Rolle">${person.role === "coach" ? "Trainer/in" : "Betreuer/in"}</td>
           <td data-label="Status"><span class="attendance-state attendance-state-${person.state}">${stateLabels[person.state]}</span></td>
           <td data-label="Letzter Eintrag">${lastAttendanceMarkup(person)}</td>
-          <td data-label="Aktion"><div class="actions">${attendanceActionMarkup(person)}</div></td>
+          <td data-label=""><div class="actions"><button type="button" class="button danger remove-camp-staff" data-participant-id="${person.participantId}">Entfernen</button></div></td>
         </tr>`).join("")}
-      </tbody></table></div>` : ""}
+      </tbody></table></div>` : `<div class="panel empty">Noch keine Trainer oder Betreuer für dieses Camp hinzugefügt.</div>`}
     </section>`;
+  wireCampAttendanceStaff(campId, day);
   wireCampMenu(campId, "attendance");
   document.querySelectorAll(".attendance-history-toggle").forEach((button) => button.addEventListener("click", () => {
     const historyRow = document.querySelector(`.attendance-history-row[data-registration-id="${button.dataset.registrationId}"]`);
@@ -3355,6 +3357,44 @@ async function renderCampAttendance(campId, selectedDate = null) {
       });
       showNotice(action === "checkIn" ? "Kind eingecheckt."
         : action === "checkOut" ? "Kind abgemeldet." : "Abwesenheit erfasst.");
+      await renderCampAttendance(campId, day);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+}
+
+// Trainer/Betreuer zum Camp hinzufügen und entfernen (Anwesenheitsansicht)
+function wireCampAttendanceStaff(campId, day) {
+  document.querySelector("#add-camp-staff")?.addEventListener("click", async () => {
+    try {
+      const { candidates } = await api(`/api/camps/${campId}/staff`);
+      if (!candidates.length) {
+        showNotice("Im Teilnehmer-Pool sind keine Trainer oder Betreuer verfügbar, die noch nicht zum Camp hinzugefügt wurden.");
+        return;
+      }
+      const contentHtml = `<div class="field"><label for="camp-staff-select">Person aus dem Teilnehmer-Pool</label>
+        <select id="camp-staff-select" name="participantId" required>
+          <option value="">Bitte auswählen</option>
+          ${candidates.map((person) => `<option value="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}${person.isCoach ? " · Trainer/in" : " · Betreuer/in"}</option>`).join("")}
+        </select></div>`;
+      openEditDialog({
+        title: "Trainer/Betreuer zum Camp hinzufügen",
+        contentHtml,
+        submitLabel: "Hinzufügen",
+        onSubmit: async (form) => {
+          const participantId = form.querySelector("#camp-staff-select").value;
+          if (!participantId) throw new Error("Bitte eine Person auswählen.");
+          await api(`/api/camps/${campId}/staff`, { method: "POST", body: JSON.stringify({ participantId }) });
+          showNotice("Trainer/Betreuer zum Camp hinzugefügt.");
+          await renderCampAttendance(campId, day);
+        }
+      });
+    } catch (error) { showNotice(error.message, true); }
+  });
+  document.querySelectorAll(".remove-camp-staff").forEach((button) => button.addEventListener("click", async () => {
+    if (!await confirmDialog("Diese Person wirklich aus dem Camp-Team entfernen?")) return;
+    try {
+      await api(`/api/camps/${campId}/staff/${button.dataset.participantId}`, { method: "DELETE" });
+      showNotice("Person aus dem Camp-Team entfernt.");
       await renderCampAttendance(campId, day);
     } catch (error) { showNotice(error.message, true); }
   }));

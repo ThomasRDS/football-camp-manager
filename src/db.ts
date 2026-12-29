@@ -421,7 +421,16 @@ export function initializeDatabase(db: Database.Database): void {
   migrateEmailQueue(db);
   migrateGalleryAccessProtection(db);
   migrateEmailTemplateTypes(db);
-  db.exec(`CREATE INDEX IF NOT EXISTS tournament_matches_bracket_idx
+  db.exec(`CREATE TABLE IF NOT EXISTS camp_staff (
+    id TEXT PRIMARY KEY,
+    camp_id TEXT NOT NULL REFERENCES camps(id) ON DELETE CASCADE,
+    participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('coach', 'caregiver')),
+    added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (camp_id, participant_id)
+  );
+  CREATE INDEX IF NOT EXISTS camp_staff_camp_idx ON camp_staff(camp_id);
+  CREATE INDEX IF NOT EXISTS tournament_matches_bracket_idx
     ON tournament_matches(tournament_id, bracket, round_number, match_number);
     CREATE INDEX IF NOT EXISTS tournament_matches_group_idx
     ON tournament_matches(tournament_id, group_number, round_number);

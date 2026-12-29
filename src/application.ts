@@ -3343,6 +3343,71 @@ export function createApplication(options: AppOptions): express.Express {
     response.json({ registrations });
   });
 
+  // Trainer/Betreuer zum Camp hinzufügen (aus dem Teilnehmer-Pool)
+  app.get("/api/camps/:campId/staff", requireAuth, (request, response) => {
+    const campId = routeId(request, "campId");
+    if (!db.prepare("SELECT 1 FROM camps WHERE id = ?").get(campId)) {
+      response.status(404).json({ error: "Camp nicht gefunden." });
+      return;
+    }
+    const staff = db.prepare(`SELECT cs.id, cs.role, cs.added_at AS addedAt,
+      p.id AS participantId, p.first_name AS firstName, p.last_name AS lastName,
+      p.email, p.phone, p.is_coach AS isCoach, p.is_caregiver AS isCaregiver
+      FROM camp_staff cs JOIN participants p ON p.id = cs.participant_id
+      WHERE cs.camp_id = ? ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`)
+      .all(campId) as {
+        id: string; role: "coach" | "caregiver"; addedAt: string; participantId: string;
+        firstName: string; lastName: string; email: string; phone: string;
+        isCoach: number; isCaregiver: number;
+      }[];
+    const candidates = db.prepare(`SELECT p.id, p.first_name AS firstName, p.last_name AS lastName,
+      p.is_coach AS isCoach, p.is_caregiver AS isCaregiver
+      FROM participants p
+      WHERE (p.is_coach = 1 OR p.is_caregiver = 1)
+        AND NOT EXISTS (SELECT 1 FROM camp_staff cs WHERE cs.camp_id = ? AND cs.participant_id = p.id)
+      ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`)
+      .all(campId) as { id: string; firstName: string; lastName: string; isCoach: number; isCaregiver: number }[];
+    response.json({ staff, candidates });
+  });
+
+  app.post("/api/camps/:campId/staff", requireAuth, requireCsrf, (request, response) => {
+    const campId = routeId(request, "campId");
+    const parsed = z.object({ participantId: z.string().uuid() }).safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({ error: "Bitte eine gültige Person auswählen." });
+      return;
+    }
+    if (!db.prepare("SELECT 1 FROM camps WHERE id = ?").get(campId)) {
+      response.status(404).json({ error: "Camp nicht gefunden." });
+      return;
+    }
+    const person = db.prepare("SELECT id, is_coach AS isCoach, is_caregiver AS isCaregiver FROM participants WHERE id = ?")
+      .get(parsed.data.participantId) as { id: string; isCoach: number; isCaregiver: number } | undefined;
+    if (!person || (!person.isCoach && !person.isCaregiver)) {
+      response.status(400).json({ error: "Nur Trainer und Betreuer können zum Camp hinzugefügt werden." });
+      return;
+    }
+    if (db.prepare("SELECT 1 FROM camp_staff WHERE camp_id = ? AND participant_id = ?").get(campId, person.id)) {
+      response.status(409).json({ error: "Diese Person ist bereits zum Camp hinzugefügt." });
+      return;
+    }
+    const role = person.isCoach ? "coach" : "caregiver";
+    db.prepare("INSERT INTO camp_staff (id, camp_id, participant_id, role) VALUES (?, ?, ?, ?)")
+      .run(randomUUID(), campId, person.id, role);
+    response.status(201).json({ added: true, role });
+  });
+
+  app.delete("/api/camps/:campId/staff/:participantId", requireAuth, requireCsrf, (request, response) => {
+    const campId = routeId(request, "campId");
+    if (!db.prepare("SELECT 1 FROM camps WHERE id = ?").get(campId)) {
+      response.status(404).json({ error: "Camp nicht gefunden." });
+      return;
+    }
+    db.prepare("DELETE FROM camp_staff WHERE camp_id = ? AND participant_id = ?")
+      .run(campId, routeId(request, "participantId"));
+    response.status(204).end();
+  });
+
   app.get("/api/camps/:campId/registrations/export.csv", requireAuth, (request, response) => {
     const campId = routeId(request, "campId");
     const camp = db.prepare("SELECT id, starts_on AS startsOn FROM camps WHERE id = ?").get(campId) as
@@ -3420,8 +3485,7 @@ export function createApplication(options: AppOptions): express.Express {
     const registrations = db.prepare(`SELECT r.id AS registrationId, p.id AS participantId,
       p.first_name AS firstName, p.last_name AS lastName, p.birth_date AS birthDate,
       p.emergency_phone AS emergencyPhone, ae.event_type AS lastEventType,
-      ae.reason AS lastReason, ae.recorded_at AS lastRecordedAt,
-      p.is_coach AS isCoach, p.is_caregiver AS isCaregiver
+      ae.reason AS lastReason, ae.recorded_at AS lastRecordedAt
       FROM registrations r JOIN participants p ON p.id = r.participant_id
       LEFT JOIN camp_attendance_events ae ON ae.id = (
         SELECT event.id FROM camp_attendance_events event
@@ -3429,12 +3493,33 @@ export function createApplication(options: AppOptions): express.Express {
         ORDER BY event.recorded_at DESC, event.id DESC LIMIT 1
       )
       WHERE r.camp_id = ? AND r.status = 'registered'
+        AND p.is_coach = 0 AND p.is_caregiver = 0
       ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`)
       .all(dateValue, campId) as {
         registrationId: string; participantId: string; firstName: string; lastName: string;
         birthDate: string; emergencyPhone: string; lastEventType: "check_in" | "check_out" | "absence" | null;
         lastReason: string | null; lastRecordedAt: string | null;
-        isCoach: number; isCaregiver: number;
+      }[];
+    const staffMembers = db.prepare(`SELECT cs.id AS staffId, cs.role, p.id AS participantId,
+      p.first_name AS firstName, p.last_name AS lastName, p.emergency_phone AS emergencyPhone,
+      ae.event_type AS lastEventType, ae.reason AS lastReason, ae.recorded_at AS lastRecordedAt
+      FROM camp_staff cs JOIN participants p ON p.id = cs.participant_id
+      LEFT JOIN camp_attendance_events ae ON ae.id = (
+        SELECT event.id FROM camp_attendance_events event
+        WHERE event.registration_id = (
+          SELECT r.id FROM registrations r
+          WHERE r.participant_id = p.id AND r.camp_id = cs.camp_id AND r.status = 'registered'
+          LIMIT 1
+        ) AND event.attendance_date = ?
+        ORDER BY event.recorded_at DESC, event.id DESC LIMIT 1
+      )
+      WHERE cs.camp_id = ?
+      ORDER BY p.last_name COLLATE NOCASE, p.first_name COLLATE NOCASE`)
+      .all(dateValue, campId) as {
+        staffId: string; role: "coach" | "caregiver"; participantId: string;
+        firstName: string; lastName: string; emergencyPhone: string;
+        lastEventType: "check_in" | "check_out" | "absence" | null;
+        lastReason: string | null; lastRecordedAt: string | null;
       }[];
     const events = db.prepare(`SELECT event.registration_id AS registrationId,
       event.event_type AS type, event.reason, event.recorded_at AS recordedAt
@@ -3456,9 +3541,14 @@ export function createApplication(options: AppOptions): express.Express {
           : registration.lastEventType === "absence" ? "absent" : "expected",
       events: historyByRegistration.get(registration.registrationId) ?? []
     }));
-    const children = participants.filter((participant) => !participant.isCoach && !participant.isCaregiver);
-    const staff = participants.filter((participant) => participant.isCoach || participant.isCaregiver);
-    const summaryCounts = (list: typeof participants) => ({
+    const staff = staffMembers.map((member) => ({
+      ...member,
+      state: member.lastEventType === "check_in" ? "present"
+        : member.lastEventType === "check_out" ? "checked_out"
+          : member.lastEventType === "absence" ? "absent" : "expected",
+      events: [] as typeof events
+    }));
+    const summaryCounts = (list: { state: string }[]) => ({
       registeredCount: list.length,
       presentCount: list.filter((participant) => participant.state === "present").length,
       expectedCount: list.filter((participant) => participant.state === "expected").length,
@@ -3467,9 +3557,9 @@ export function createApplication(options: AppOptions): express.Express {
     });
     response.set("Cache-Control", "private, no-store").json({
       date: dateValue,
-      participants: children,
+      participants,
       staff,
-      summary: summaryCounts(children),
+      summary: summaryCounts(participants),
       staffSummary: summaryCounts(staff)
     });
   });
