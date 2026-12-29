@@ -1246,7 +1246,7 @@ export function createApplication(options: AppOptions): express.Express {
       baseUrl = `${protocol}://${host}`;
     }
     const url = `${baseUrl}/turnier/${encodeURIComponent(token)}`;
-    const svg = await QRCode.toString(url, { type: "svg", errorCorrectionLevel: "M", margin: 4, width: 400 });
+    const svg = await QRCode.toString(url, { type: "svg", errorCorrectionLevel: "M", margin: 3, width: 400 });
     response.set({ "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "no-store" }).send(svg);
   }));
 
@@ -1641,7 +1641,7 @@ export function createApplication(options: AppOptions): express.Express {
     }
     const baseUrl = getPublicBaseUrl(options.publicUrl);
     const url = `${baseUrl}/turnier/${encodeURIComponent(tournament.publicToken)}`;
-    const svg = await QRCode.toString(url, { type: "svg", errorCorrectionLevel: "M", margin: 4, width: 400 });
+    const svg = await QRCode.toString(url, { type: "svg", errorCorrectionLevel: "M", margin: 3, width: 400 });
     response.set({
       "Content-Type": "image/svg+xml; charset=utf-8",
       "Cache-Control": "private, no-store"
