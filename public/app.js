@@ -3532,17 +3532,42 @@ async function renderCampFinances(campId) {
   const financeSortIndicator = (column) => financeSort.column === column
     ? (financeSort.direction === "asc" ? " ▲" : " ▼") : "";
   const financeSortableHeader = (column, label) => `<th><button type="button" class="participant-sort finance-sort" data-column="${column}">${label}${financeSortIndicator(column)}</button></th>`;
-  const allBookings = [
-    ...(result.paidFeeEntries ?? []).map((entry) => ({ ...entry, _isFee: true })),
-    ...result.entries
-  ].sort((left, right) => {
+  const sortWithFinanceSort = (list) => [...list].sort((left, right) => {
     const factor = financeSort.direction === "asc" ? 1 : -1;
     const leftValue = financeSortValue(left, financeSort.column);
     const rightValue = financeSortValue(right, financeSort.column);
     if (typeof leftValue === "number" && typeof rightValue === "number") return (leftValue - rightValue) * factor;
     return String(leftValue).localeCompare(String(rightValue), "de") * factor;
   });
-  const balanceNegative = result.summary.balanceCents < 0;
+  const feeEntriesSorted = sortWithFinanceSort(result.paidFeeEntries ?? []);
+  const manualEntriesSorted = sortWithFinanceSort(result.entries);
+  const feeSummaryTotalCents = feeEntriesSorted.reduce((sum, entry) => sum + entry.amountCents, 0);
+  const expenseEntries = manualEntriesSorted.filter((entry) => entry.type === "expense");
+  const incomeEntries = manualEntriesSorted.filter((entry) => entry.type === "income");
+  const expenseSumCents = expenseEntries.reduce((sum, entry) => sum + entry.amountCents, 0);
+  const incomeSumCents = feeSummaryTotalCents + incomeEntries.reduce((sum, entry) => sum + entry.amountCents, 0);
+  const balanceCents = incomeSumCents - expenseSumCents;
+  const balanceNegative = balanceCents < 0;
+  const balanceOnIncomeSide = balanceCents < 0;
+  const feeGroupRow = `<tr class="finance-fee-group-row finance-entry-fee" data-fee-group-toggle="fees">
+    <td colspan="4"><button type="button" class="finance-fee-group-toggle" aria-expanded="false">
+      <span aria-hidden="true">▸</span> Teilnahmebeiträge (${feeEntriesSorted.length} Zahlung${feeEntriesSorted.length === 1 ? "" : "en"})</button></td>
+    <td class="finance-guv-amount">+${money(feeSummaryTotalCents / 100)}</td>
+    <td><span class="muted">Automatisch</span></td>
+  </tr>`;
+  const feeDetailRows = feeEntriesSorted.map((entry) => `<tr class="finance-entry-fee finance-fee-detail-row" data-fee-group="fees" hidden>
+    <td>${date(entry.date)}</td><td>Teilnahmebeitrag</td>
+    <td>${escapeHtml(entry.category)}</td><td>${escapeHtml(entry.description)}</td>
+    <td>+${money(entry.amountCents / 100)}</td>
+    <td><span class="muted">Automatisch</span></td>
+  </tr>`).join("");
+  const manualRows = manualEntriesSorted.map((entry) => `<tr class="${entry.type === "income" ? "finance-entry-income" : "finance-entry-expense"}">
+    <td>${date(entry.date)}</td><td>${entry.type === "income" ? "Einnahme" : "Ausgabe"}</td>
+    <td>${escapeHtml(entry.category)}</td><td>${escapeHtml(entry.description)}</td>
+    <td>${entry.type === "income" ? "+" : "−"}${money(entry.amountCents / 100)}</td>
+    <td><div class="actions"><button class="button edit-finance-entry" data-id="${entry.id}">Bearbeiten</button>
+      <button class="button danger delete-finance-entry" data-id="${entry.id}">Löschen</button></div></td>
+  </tr>`).join("");
   const paymentRows = [...(result.paymentRows ?? [])].sort((left, right) => {
     const factor = paymentSort.direction === "asc" ? 1 : -1;
     const leftValue = paymentSortValue(left, paymentSort.column);
@@ -3555,39 +3580,44 @@ async function renderCampFinances(campId) {
   const paidTotalCents = paymentRows.filter((row) => row.paymentStatus === "paid").reduce((sum, row) => sum + row.feeCents, 0);
   const openTotalCents = paymentRows.filter((row) => row.paymentStatus === "open").reduce((sum, row) => sum + row.feeCents, 0);
   const totalFeeCents = paidTotalCents + openTotalCents;
-  const incomeTotalCents = result.summary.actualIncomeCents;
-  const expenseTotalCents = result.summary.manualExpenseCents;
   appRoot.innerHTML = `
     ${campMenuMarkup(camp, "finances")}
     <section class="camp-content camp-module-content">
       <section class="page-heading"><div><h2>Finanzen</h2>
-        <p class="muted">GuV-Übersicht, alle Buchungen und der Zahlungsstatus aller Teilnehmenden auf einen Blick.</p></div>
+        <p class="muted">T-Konten-Saldo, alle Buchungen und der Zahlungsstatus aller Teilnehmenden auf einen Blick.</p></div>
         <div class="actions"><button class="button primary" type="button" id="finance-new-booking">+ Neue Buchung</button></div></section>
-      <section class="finance-guv" aria-label="Gewinn- und Verlustrechnung">
-        <div class="finance-guv-column">
-          <h3 class="finance-guv-title">Einnahmen</h3>
-          <table class="finance-guv-table"><tbody>
-            <tr><td>Teilnahmebeiträge (bezahlt)</td><td class="finance-guv-amount">${money(result.summary.paidFeesCents / 100)}</td></tr>
-            <tr><td>Manuelle Einnahmen</td><td class="finance-guv-amount">${money(result.summary.manualIncomeCents / 100)}</td></tr>
-            <tr class="finance-guv-total"><td>Gesamt-Einnahmen</td><td class="finance-guv-amount">${money(incomeTotalCents / 100)}</td></tr>
-          </tbody></table>
-        </div>
-        <div class="finance-guv-column">
+      <section class="finance-taccount" aria-label="T-Konto-Saldo">
+        <div class="finance-taccount-side">
           <h3 class="finance-guv-title">Ausgaben</h3>
           <table class="finance-guv-table"><tbody>
-            <tr><td>Manuelle Ausgaben</td><td class="finance-guv-amount">${money(expenseTotalCents / 100)}</td></tr>
-            <tr class="finance-guv-total"><td>Gesamt-Ausgaben</td><td class="finance-guv-amount">${money(expenseTotalCents / 100)}</td></tr>
+            ${expenseEntries.length ? expenseEntries.map((entry) => `<tr>
+              <td>${date(entry.date)} · ${escapeHtml(entry.description)}</td>
+              <td class="finance-guv-amount">${money(entry.amountCents / 100)}</td></tr>`).join("")
+              : `<tr><td class="muted">Keine manuellen Ausgaben</td><td class="finance-guv-amount">–</td></tr>`}
+            <tr class="finance-guv-total"><td>Summe Ausgaben</td><td class="finance-guv-amount">${money(expenseSumCents / 100)}</td></tr>
+            ${!balanceOnIncomeSide && balanceCents !== 0 ? `<tr class="finance-guv-balance">
+              <td><strong>Saldo (Überschuss)</strong></td><td class="finance-guv-amount">${money(balanceCents / 100)}</td></tr>` : ""}
           </tbody></table>
         </div>
-        <div class="finance-guv-column finance-guv-result${balanceNegative ? " negative" : ""}">
-          <h3 class="finance-guv-title">Ergebnis</h3>
+        <div class="finance-taccount-divider" aria-hidden="true"></div>
+        <div class="finance-taccount-side">
+          <h3 class="finance-guv-title">Einnahmen</h3>
           <table class="finance-guv-table"><tbody>
-            <tr><td>Saldo</td><td class="finance-guv-amount">${money(result.summary.balanceCents / 100)}</td></tr>
-            <tr class="finance-guv-total"><td>Verbleibend</td><td class="finance-guv-amount">${money(result.summary.balanceCents / 100)}</td></tr>
+            <tr><td>Teilnahmebeiträge (${feeEntriesSorted.length} Zahlung${feeEntriesSorted.length === 1 ? "" : "en"})</td>
+              <td class="finance-guv-amount">${money(feeSummaryTotalCents / 100)}</td></tr>
+            ${incomeEntries.map((entry) => `<tr>
+              <td>${date(entry.date)} · ${escapeHtml(entry.description)}</td>
+              <td class="finance-guv-amount">${money(entry.amountCents / 100)}</td></tr>`).join("")}
+            <tr class="finance-guv-total"><td>Summe Einnahmen</td><td class="finance-guv-amount">${money(incomeSumCents / 100)}</td></tr>
+            ${balanceOnIncomeSide && balanceCents !== 0 ? `<tr class="finance-guv-balance negative">
+              <td><strong>Saldo (Fehlbetrag)</strong></td><td class="finance-guv-amount">−${money(Math.abs(balanceCents) / 100)}</td></tr>` : ""}
           </tbody></table>
-          <div class="finance-guv-note">${balanceNegative ? "Ausgaben übersteigen die Einnahmen." : "Das Camp arbeitet ausgeglichen oder mit Überschuss."}</div>
         </div>
       </section>
+      <div class="finance-guv-note">${balanceCents === 0
+        ? "Das Camp ist ausgeglichen."
+        : balanceNegative ? "Ausgaben übersteigen die Einnahmen – Fehlbetrag ausgewiesen auf der Einnahmenseite."
+          : "Überschuss – ausgewiesen auf der Ausgabenseite."}</div>
       <div class="finance-metric-group" aria-label="Zahlungsstatus">
         <article class="card"><div class="muted">Bezahlt</div><div class="metric">${money(paidTotalCents / 100)}</div>
           <div class="muted">${paidCount} von ${paymentRows.length} Teilnehmenden</div></article>
@@ -3608,25 +3638,16 @@ async function renderCampFinances(campId) {
         </form>
       </details>
       <section class="toolbar"><h3>Buchungen</h3>
-        <span class="muted">${allBookings.length} Einträge</span></section>
-      ${allBookings.length ? `<div class="table-wrap"><table class="finance-bookings-table"><thead><tr>
+        <span class="muted">${manualEntriesSorted.length + feeEntriesSorted.length} Einträge</span></section>
+      ${manualEntriesSorted.length || feeEntriesSorted.length ? `<div class="table-wrap"><table class="finance-bookings-table"><thead><tr>
         ${financeSortableHeader("date", "Datum")}
         ${financeSortableHeader("type", "Typ")}
         ${financeSortableHeader("category", "Kategorie")}
         ${financeSortableHeader("description", "Beschreibung")}
         ${financeSortableHeader("amount", "Betrag")}
         <th>Aktionen</th></tr></thead><tbody>
-        ${allBookings.map((entry) => {
-          const rowClass = entry._isFee ? "finance-entry-fee" : entry.type === "income" ? "finance-entry-income" : "finance-entry-expense";
-          const typeLabel = entry._isFee ? "Teilnahmebeitrag" : entry.type === "income" ? "Einnahme" : "Ausgabe";
-          return `<tr class="${rowClass}">
-          <td>${date(entry.date)}</td><td>${typeLabel}</td>
-          <td>${escapeHtml(entry.category)}</td><td>${escapeHtml(entry.description)}</td>
-          <td>${entry._isFee ? "+" : entry.type === "income" ? "+" : "−"}${money(Math.abs(entry.amountCents) / 100)}</td>
-          <td>${entry._isFee ? `<span class="muted">Automatisch</span>` : `<div class="actions"><button class="button edit-finance-entry" data-id="${entry.id}">Bearbeiten</button>
-            <button class="button danger delete-finance-entry" data-id="${entry.id}">Löschen</button></div>`}</td>
-        </tr>`;
-        }).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine Buchungen für dieses Camp.</div>`}
+        ${feeEntriesSorted.length ? feeGroupRow + feeDetailRows : ""}
+        ${manualRows}</tbody></table></div>` : `<div class="panel empty">Noch keine Buchungen für dieses Camp.</div>`}
       <section class="toolbar"><h3>Zahlungen der Teilnehmenden</h3>
         <span class="muted">${paymentRows.length} Teilnehmende · ${paidCount} bezahlt · ${openCount} offen</span></section>
       ${paymentRows.length ? `<div class="table-wrap"><table class="finance-payment-table"><thead><tr>
@@ -3651,6 +3672,13 @@ async function renderCampFinances(campId) {
         </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine aktiven Anmeldungen für dieses Camp.</div>`}
     </section>`;
   wireCampMenu(campId, "finances");
+  document.querySelector(".finance-fee-group-toggle")?.addEventListener("click", (event) => {
+    const button = event.currentTarget;
+    const expanded = button.getAttribute("aria-expanded") === "true";
+    button.setAttribute("aria-expanded", String(!expanded));
+    button.querySelector("span").textContent = expanded ? "▸" : "▾";
+    document.querySelectorAll(".finance-fee-detail-row").forEach((row) => { row.hidden = expanded; });
+  });
   document.querySelectorAll(".finance-sort").forEach((button) => button.addEventListener("click", () => {
     const column = button.dataset.column;
     if (financeSort.column === column) {
