@@ -1065,7 +1065,8 @@ async function renderDashboard() {
   camps = campResult.camps;
   appRoot.innerHTML = `
     <section class="page-heading"><div><h1>Dashboard</h1><p class="muted">Übersicht deiner Camp-Verwaltung.</p></div>
-      <button class="button primary" id="new-camp">Camp anlegen</button></section>
+      <div class="actions"><button class="button" id="refresh">Aktualisieren</button>
+      <button class="button primary" id="new-camp">Camp anlegen</button></div></section>
     <section class="grid" aria-label="Kennzahlen">
       <article class="card"><div class="muted">Camps gesamt</div><div class="metric">${stats.campCount}</div></article>
       <article class="card"><div class="muted">Personen im Teilnehmer-Pool</div><div class="metric">${stats.participantCount}</div></article>
@@ -1078,7 +1079,7 @@ async function renderDashboard() {
         <span class="dashboard-request-action" style="color:#a22f2f">Im Bereich „Anfragen" erneut senden →</span>
       </button>` : ""}
     </section>
-    <section class="toolbar"><h2>Camps</h2><button class="button" id="refresh">Aktualisieren</button></section>
+    <section class="toolbar"><h2>Camps</h2></section>
     ${camps.length ? `<div class="table-wrap"><table><thead><tr><th>Camp</th><th>Zeitraum</th><th>Ort</th><th>Gebühren</th><th>Öffentlich</th><th>Camp-Bereich</th></tr></thead>
       <tbody>${camps.map((camp) => `<tr>
         <td><div class="camp-title">${camp.logoUrl ? `<img src="${escapeHtml(camp.logoUrl)}" alt="">` : ""}${escapeHtml(camp.title)}</div></td>
@@ -1931,8 +1932,9 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
   if (!tournamentId) {
     const { tournaments } = await api("/api/tournaments");
     appRoot.innerHTML = `<section class="page-heading"><div><h1>Eigenständige Turniere</h1>
-      <p class="muted">Turniere unabhängig von einem Camp planen, Mannschaften mischen und Spielpläne verwalten.</p></div></section>
-      <details id="standalone-tournament-details" class="panel"><summary class="button" style="cursor:pointer;list-style:none">+ Turnier anlegen</summary>
+      <p class="muted">Turniere unabhängig von einem Camp planen, Mannschaften mischen und Spielpläne verwalten.</p></div>
+      <div class="actions"><button class="button primary" type="button" id="standalone-new-tournament">+ Turnier anlegen</button></div></section>
+      <details id="standalone-tournament-details" class="panel"><summary class="button" style="cursor:pointer;list-style:none">Turnier-Formular ein-/ausblenden</summary>
       <form id="standalone-tournament-create" style="margin-top:.8rem"><h2>Turnier anlegen</h2><div class="form-grid">
         <div class="field"><label for="standalone-name">Name</label><input id="standalone-name" name="name" maxlength="120" required></div>
         <div class="field"><label for="standalone-location">Spielort</label><input id="standalone-location" name="location" maxlength="160"></div>
@@ -1962,6 +1964,11 @@ async function renderStandaloneTournaments(tournamentId = null, mixAssignments =
             <button type="button" class="button danger delete-standalone-tournament" data-id="${tournament.id}">Löschen</button>
           </div></td></tr>`).join("")}</tbody></table></div>`
         : `<div class="panel empty">Noch keine eigenständigen Turniere angelegt.</div>`}`;
+    document.querySelector("#standalone-new-tournament")?.addEventListener("click", () => {
+      const details = document.querySelector("#standalone-tournament-details");
+      if (details) details.open = true;
+      document.querySelector("#standalone-name")?.focus();
+    });
     document.querySelector("#standalone-tournament-create").addEventListener("submit", async (event) => {
       event.preventDefault();
       const values = new FormData(event.currentTarget);
@@ -2512,6 +2519,7 @@ async function renderCampHome(campId) {
         <div class="actions">
           <button class="button edit-camp">Camp bearbeiten</button>
           <button class="button logo-camp">Logo hochladen</button>
+          <button class="button" id="camp-add-staff">Trainer/Betreuer zum Camp hinzufügen</button>
           <button class="button" id="camp-coaches-overview">Trainer- &amp; Betreuerübersicht</button>
           <button class="button danger delete-camp">Camp löschen</button>
         </div>
@@ -2521,8 +2529,37 @@ async function renderCampHome(campId) {
   wireCampMenu(campId, "overview");
   document.querySelector(".edit-camp").addEventListener("click", () => renderCampForm(camp));
   document.querySelector(".logo-camp").addEventListener("click", () => uploadLogo(campId));
+  document.querySelector("#camp-add-staff").addEventListener("click", () => openAddCampStaffDialog(campId, () => renderCampHome(campId)));
   document.querySelector("#camp-coaches-overview").addEventListener("click", () => showCampCoachesOverview(campId));
   document.querySelector(".delete-camp").addEventListener("click", () => deleteCamp(campId));
+}
+
+// Dialog: Trainer/Betreuer aus dem Pool zum Camp hinzufügen (Camp-Übersicht)
+async function openAddCampStaffDialog(campId, onAdded) {
+  try {
+    const { candidates } = await api(`/api/camps/${campId}/staff`);
+    if (!candidates.length) {
+      showNotice("Im Teilnehmer-Pool sind keine Trainer oder Betreuer verfügbar, die noch nicht zum Camp hinzugefügt wurden.");
+      return;
+    }
+    const contentHtml = `<div class="field"><label for="camp-staff-select">Person aus dem Teilnehmer-Pool</label>
+      <select id="camp-staff-select" name="participantId" required>
+        <option value="">Bitte auswählen</option>
+        ${candidates.map((person) => `<option value="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}${person.isCoach ? " · Trainer/in" : " · Betreuer/in"}</option>`).join("")}
+      </select></div>`;
+    openEditDialog({
+      title: "Trainer/Betreuer zum Camp hinzufügen",
+      contentHtml,
+      submitLabel: "Hinzufügen",
+      onSubmit: async (form) => {
+        const participantId = form.querySelector("#camp-staff-select").value;
+        if (!participantId) throw new Error("Bitte eine Person auswählen.");
+        await api(`/api/camps/${campId}/staff`, { method: "POST", body: JSON.stringify({ participantId }) });
+        showNotice("Trainer/Betreuer zum Camp hinzugefügt.");
+        await onAdded();
+      }
+    });
+  } catch (error) { showNotice(error.message, true); }
 }
 
 async function showCampCoachesOverview(campId) {
@@ -3031,9 +3068,10 @@ function renderRegistrationSummary(rows) {
 async function renderCampRegistrations(campId) {
   const camp = camps.find((item) => item.id === campId);
   if (!camp) return leaveCamp();
-  const [result, pool] = await Promise.all([
+  const [result, pool, staffResult] = await Promise.all([
     api(`/api/camps/${campId}/registrations`),
-    api("/api/participants")
+    api("/api/participants"),
+    api(`/api/camps/${campId}/staff`)
   ]);
   const active = result.registrations.filter((row) => row.status === "registered");
   const already = new Set(active.map((row) => row.participantId));
@@ -3080,14 +3118,15 @@ async function renderCampRegistrations(campId) {
       <article class="card"><div class="muted">Offene Beiträge</div><div class="metric">${active.filter((row) => row.paymentStatus === "open").length}</div></article>
       <article class="card"><div class="muted">Einnahmen (Ist)</div><div class="metric">${money(paidCents / 100)}</div></article>
     </section>
-    <section class="toolbar"><h2>Neue Anmeldung</h2></section>
-    <div class="panel actions" style="flex-wrap:wrap;gap:.5rem">
+    <details id="new-registration-details" class="panel"><summary class="button" style="cursor:pointer;list-style:none">+ Neue Anmeldung</summary>
+    <div class="panel actions" style="flex-wrap:wrap;gap:.5rem;margin-top:.8rem">
       ${available.length ? `<form id="registration-form" style="display:flex;gap:.5rem;align-items:center;flex:1;min-width:250px"><label for="participant-select" style="white-space:nowrap">Teilnehmerprofil</label><select id="participant-select" name="participantId" required style="flex:1">
         <option value="">Bitte auswählen</option>${available.map((person) => `<option value="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}${person.isMember ? " · Mitglied" : ""}</option>`).join("")}
         </select><button class="button primary" type="submit">Anmelden</button></form>` : ""}
       <button class="button" type="button" id="new-from-camp">+ Neue Person anlegen</button>
     </div>
     ${!available.length ? `<div class="panel empty" style="margin-top:.5rem">Alle Personen im Pool sind bereits angemeldet oder der Teilnehmer-Pool ist leer.</div>` : ""}
+    </details>
     <section class="toolbar"><h2>Anmeldungen</h2>
       <a class="button" href="/api/camps/${campId}/registrations/export.csv" download>Teilnehmerliste als CSV exportieren</a></section>
     <section class="panel toolbar registration-list-controls align-end" aria-label="Teilnehmerliste filtern und sortieren">
@@ -3115,6 +3154,19 @@ async function renderCampRegistrations(campId) {
       <tbody id="camp-registration-rows"></tbody></table></div>
     <div id="camp-registration-cards" class="camp-registration-cards" aria-label="Camp-Anmeldungen"></div>
     <div id="camp-registration-summary"></div>
+    <section class="toolbar"><h2>Trainer und Betreuer in diesem Camp</h2>
+      <span class="muted">Neue Personen über „Camp-Stammdaten und Verwaltung" auf der Camp-Übersicht hinzufügen.</span></section>
+    ${staffResult.staff.length ? `<div class="table-wrap"><table><thead><tr>
+      <th>Name</th><th>Rolle</th><th>Telefon</th><th>E-Mail</th><th></th>
+    </tr></thead><tbody>
+      ${staffResult.staff.map((person) => `<tr>
+        <td><strong>${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</strong></td>
+        <td>${person.role === "coach" ? "Trainer/in" : "Betreuer/in"}</td>
+        <td>${escapeHtml(person.phone || "–")}</td>
+        <td>${escapeHtml(person.email || "–")}</td>
+        <td><div class="actions"><button type="button" class="button danger remove-camp-staff" data-participant-id="${person.participantId}">Entfernen</button></div></td>
+      </tr>`).join("")}
+    </tbody></table></div>` : `<div class="panel empty">Noch keine Trainer oder Betreuer für dieses Camp hinzugefügt. Über "Camp-Stammdaten und Verwaltung" auf der Camp-Übersicht kannst du Personen aus dem Pool hinzufügen.</div>`}
     </section>`;
   wireCampMenu(campId, "participants");
     const registrationRows = document.querySelector("#camp-registration-rows");
@@ -3237,6 +3289,14 @@ async function renderCampRegistrations(campId) {
     } catch (error) { showNotice(error.message, true); }
   });
   document.querySelector("#new-from-camp")?.addEventListener("click", () => renderParticipantForm(null, campId));
+  document.querySelectorAll(".remove-camp-staff").forEach((button) => button.addEventListener("click", async () => {
+    if (!await confirmDialog("Diese Person wirklich aus dem Camp-Team entfernen?")) return;
+    try {
+      await api(`/api/camps/${campId}/staff/${button.dataset.participantId}`, { method: "DELETE" });
+      showNotice("Person aus dem Camp-Team entfernt.");
+      await renderCampRegistrations(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
 }
 
 async function renderCampAttendance(campId, selectedDate = null) {
@@ -3313,8 +3373,7 @@ async function renderCampAttendance(campId, selectedDate = null) {
           </div>
         </details>`).join("")}
       </div>` : `<div class="panel empty">Für diesen Tag sind keine aktiven Teilnehmenden angemeldet.</div>`}
-      <section class="toolbar"><h2>Trainer und Betreuer</h2>
-        <button type="button" class="button" id="add-camp-staff">Trainer/Betreuer zum Camp hinzufügen</button></section>
+      <section class="toolbar"><h2>Trainer und Betreuer</h2></section>
       ${result.staff?.length ? `<div class="table-wrap attendance-table-wrap"><table class="attendance-roster"><thead><tr>
         <th>Name</th><th>Rolle</th><th>Status</th><th>Letzter Eintrag</th><th></th>
       </tr></thead><tbody>
@@ -3364,32 +3423,6 @@ async function renderCampAttendance(campId, selectedDate = null) {
 
 // Trainer/Betreuer zum Camp hinzufügen und entfernen (Anwesenheitsansicht)
 function wireCampAttendanceStaff(campId, day) {
-  document.querySelector("#add-camp-staff")?.addEventListener("click", async () => {
-    try {
-      const { candidates } = await api(`/api/camps/${campId}/staff`);
-      if (!candidates.length) {
-        showNotice("Im Teilnehmer-Pool sind keine Trainer oder Betreuer verfügbar, die noch nicht zum Camp hinzugefügt wurden.");
-        return;
-      }
-      const contentHtml = `<div class="field"><label for="camp-staff-select">Person aus dem Teilnehmer-Pool</label>
-        <select id="camp-staff-select" name="participantId" required>
-          <option value="">Bitte auswählen</option>
-          ${candidates.map((person) => `<option value="${person.id}">${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}${person.isCoach ? " · Trainer/in" : " · Betreuer/in"}</option>`).join("")}
-        </select></div>`;
-      openEditDialog({
-        title: "Trainer/Betreuer zum Camp hinzufügen",
-        contentHtml,
-        submitLabel: "Hinzufügen",
-        onSubmit: async (form) => {
-          const participantId = form.querySelector("#camp-staff-select").value;
-          if (!participantId) throw new Error("Bitte eine Person auswählen.");
-          await api(`/api/camps/${campId}/staff`, { method: "POST", body: JSON.stringify({ participantId }) });
-          showNotice("Trainer/Betreuer zum Camp hinzugefügt.");
-          await renderCampAttendance(campId, day);
-        }
-      });
-    } catch (error) { showNotice(error.message, true); }
-  });
   document.querySelectorAll(".remove-camp-staff").forEach((button) => button.addEventListener("click", async () => {
     if (!await confirmDialog("Diese Person wirklich aus dem Camp-Team entfernen?")) return;
     try {
@@ -3456,7 +3489,8 @@ async function renderCampFinances(campId) {
     ${campMenuMarkup(camp, "finances")}
     <section class="camp-content camp-module-content">
       <section class="page-heading"><div><h2>Finanzen</h2>
-        <p class="muted">Bezahlte Teilnahmebeiträge und manuelle Buchungen bleiben getrennt nachvollziehbar. Offene Beiträge zählen nicht zum Ist-Saldo.</p></div></section>
+        <p class="muted">Bezahlte Teilnahmebeiträge und manuelle Buchungen bleiben getrennt nachvollziehbar. Offene Beiträge zählen nicht zum Ist-Saldo.</p></div>
+        <div class="actions"><button class="button primary" type="button" id="finance-new-booking">+ Neue Buchung</button></div></section>
       <section class="grid" aria-label="Finanzübersicht">
         <article class="card"><div class="muted">Teilnahmebeiträge (bezahlt)</div><div class="metric">${money(result.summary.paidFeesCents / 100)}</div></article>
         <article class="card"><div class="muted">Manuelle Einnahmen</div><div class="metric">${money(result.summary.manualIncomeCents / 100)}</div></article>
@@ -3495,6 +3529,11 @@ async function renderCampFinances(campId) {
         </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine manuellen Buchungen für dieses Camp.</div>`}
     </section>`;
   wireCampMenu(campId, "finances");
+  document.querySelector("#finance-new-booking")?.addEventListener("click", () => {
+    const details = document.querySelector("#finance-form-details");
+    if (details) details.open = true;
+    details?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
   document.querySelectorAll(".mark-paid").forEach((button) => button.addEventListener("click", async () => {
     try {
       await api(`/api/registrations/${button.dataset.id}/payment`, {
