@@ -335,8 +335,6 @@ function renderWorldCupGroups(tournament) {
     <button class="button primary" type="submit">K.-o.-Phase vorbereiten</button>
   </form>` : "";
   return `<div class="world-cup-groups"><h3>Gruppenphase · ${tournament.groups.length} Gruppen</h3>
-    ${!tournament.knockoutStarted && tournament.matches.filter(m => m.bracket === "groups").some(m => m.homeScore === null || m.awayScore === null) ?
-      `<button type="button" class="button" id="open-group-assignment-modal">Gruppenzugehörigkeit ändern</button>` : ""}
     ${groupPanels || `<p class="muted">Die Gruppen werden mit dem Spielplan erzeugt.</p>`}
     ${transition}
     ${tournament.knockoutStarted ? `<section class="panel"><h3>K.-o.-Phase</h3>
@@ -3026,6 +3024,8 @@ async function renderCampRegistrations(campId) {
   const available = pool.participants.filter((person) =>
     !already.has(person.id) && !person.isCoach && !person.isCaregiver);
   const paidCents = active.filter((row) => row.paymentStatus === "paid").reduce((sum, row) => sum + row.feeCents, 0);
+  const savedPreset = ["kompakt", "standard", "ausfuehrlich"].includes(localStorage.getItem("teamcamp-registration-preset"))
+    ? localStorage.getItem("teamcamp-registration-preset") : "standard";
   let registrationSearch = "";
   let registrationSort = "name";
   let registrationDirection = 1;
@@ -3087,6 +3087,12 @@ async function renderCampRegistrations(campId) {
         </select>
       </label>
       <button class="button" id="registration-sort-direction" type="button">Aufsteigend</button>
+      <label for="registration-preset" style="margin-left:auto">Anzeige</label>
+      <select id="registration-preset" aria-label="Spaltenanzeige wählen">
+        <option value="kompakt" ${savedPreset === "kompakt" ? "selected" : ""}>Kompakt</option>
+        <option value="standard" ${savedPreset === "standard" ? "selected" : ""}>Standard</option>
+        <option value="ausfuehrlich" ${savedPreset === "ausfuehrlich" ? "selected" : ""}>Ausführlich</option>
+      </select>
     </section>
     <div class="table-wrap camp-registration-table-wrap"><table class="camp-registration-roster"><thead><tr><th>Name</th><th>Alter</th><th>Status</th><th>Mitglied (Anmeldung)</th><th>Skill</th><th>Abzeichen</th><th>Shirt</th><th>Lieblingsposition</th><th>Gebühr</th><th>Anmeldedatum</th><th>Zahlung</th><th>Aktionen</th></tr></thead>
       <tbody id="camp-registration-rows"></tbody></table></div>
@@ -3099,29 +3105,30 @@ async function renderCampRegistrations(campId) {
     const waitlist = result.registrations.filter((row) => row.status === "waitlist");
     const statusLabel = (status) => status === "registered" ? "Angemeldet"
       : status === "waitlist" ? "Warteliste" : "Abgemeldet";
-    const registrationActions = (row) => row.status === "registered"
-      ? `<button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
-         <button class="button danger cancel-registration" data-id="${row.id}">Abmelden</button>`
+    const registrationActions = (row, preset) => row.status === "registered"
+      ? `<button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>${preset === "ausfuehrlich" ? `<button class="button danger cancel-registration" data-id="${row.id}">Abmelden</button>` : ""}`
       : row.status === "waitlist"
         ? `<button class="button primary promote-waitlist" data-id="${row.id}">Nachrücken</button>
            <button class="button danger cancel-registration" data-id="${row.id}">Von Warteliste nehmen</button>`
         : `<button class="button edit-camp-registration" data-id="${row.id}">Bearbeiten</button>
            <button class="button danger delete-cancelled-registration" data-id="${row.id}">Anmeldung entfernen</button>`;
+    const registrationPreset = () => document.querySelector("#registration-preset")?.value || savedPreset;
     const updateRegistrationRows = () => {
       const rows = visibleRegistrations();
+      const preset = registrationPreset();
       registrationRows.innerHTML = rows.length ? rows.map((row) => `<tr class="${row.status === "cancelled" ? "muted" : ""}${row.status === "waitlist" ? " waitlist-row" : ""}">
         <td data-label="Name">${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</td>
         <td data-label="Alter">${ageAtCampStart(row.birthDate)}</td>
         <td data-label="Status">${row.status === "waitlist" ? `<span class="pill waitlist-pill">Warteliste</span>` : statusLabel(row.status)}</td>
-        <td data-label="Mitglied">${row.isMemberAtRegistration ? "Ja" : "Nein"}</td>
-        <td data-label="Skill">${row.skill}</td>
-        <td data-label="Abzeichen">${row.bestBadgeScore === null ? "–" : `${row.bestBadgeScore} · ${escapeHtml(row.bestBadgeLevel)}`}</td>
+        ${preset !== "kompakt" ? `<td data-label="Mitglied">${row.isMemberAtRegistration ? "Ja" : "Nein"}</td>
+        <td data-label="Skill">${row.skill}</td>` : ""}
+        ${preset === "ausfuehrlich" ? `<td data-label="Abzeichen">${row.bestBadgeScore === null ? "–" : `${row.bestBadgeScore} · ${escapeHtml(row.bestBadgeLevel)}`}</td>
         <td data-label="Shirt">${escapeHtml(row.shirtSize || "–")}</td>
-        <td data-label="Lieblingsposition">${escapeHtml(row.position || "–")}</td>
+        <td data-label="Lieblingsposition">${escapeHtml(row.position || "–")}</td>` : ""}
         <td data-label="Gebühr">${money(row.feeCents / 100)}</td>
-        <td data-label="Anmeldedatum">${date(String(row.registeredAt).slice(0, 10))}</td>
+        ${preset === "ausfuehrlich" ? `<td data-label="Anmeldedatum">${date(String(row.registeredAt).slice(0, 10))}</td>` : ""}
         <td data-label="Zahlung">${row.status === "cancelled" ? "Abgemeldet" : row.status === "waitlist" ? "–" : row.paymentStatus === "paid" ? `Bezahlt am ${dateTime(row.paidAt)}` : "Offen"}</td>
-        <td data-label="Aktionen"><div class="actions">${registrationActions(row)}</div></td>
+        <td data-label="Aktionen"><div class="actions">${registrationActions(row, preset)}</div></td>
       </tr>`).join("") : `<tr><td colspan="12">${result.registrations.length ? "Keine passenden Anmeldungen gefunden." : "Noch keine Anmeldungen für dieses Camp."}</td></tr>`;
       registrationCards.innerHTML = rows.length ? rows.map((row) => {
         const paymentLabel = row.status === "cancelled" ? "Abgemeldet"
@@ -3192,6 +3199,10 @@ async function renderCampRegistrations(campId) {
     document.querySelector("#registration-sort-direction").addEventListener("click", (event) => {
       registrationDirection *= -1;
       event.currentTarget.textContent = registrationDirection === 1 ? "Aufsteigend" : "Absteigend";
+      updateRegistrationRows();
+    });
+    document.querySelector("#registration-preset")?.addEventListener("change", () => {
+      localStorage.setItem("teamcamp-registration-preset", registrationPreset());
       updateRegistrationRows();
     });
     document.querySelector("#registration-form")?.addEventListener("submit", async (event) => {
