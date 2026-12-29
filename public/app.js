@@ -544,7 +544,7 @@ async function renderPublicHome() {
         <div id="public-registration-content" hidden><form id="public-registration-form">
           <div class="form-grid">
             <div class="field full"><label for="request-camp">Bevorstehendes Camp</label><select id="request-camp" name="campId" required>
-              <option value="">Bitte Camp auswählen</option>${registrationInfo.camps.map((camp) => `<option value="${camp.id}" data-shirt-available="${camp.shirtAvailable ? "true" : "false"}" data-spots-remaining="${camp.spotsRemaining ?? ""}" data-waitlist-mode="${camp.waitlistMode ? "true" : "false"}">${escapeHtml(camp.title)} · ${date(camp.startsOn)}–${date(camp.endsOn)} · ${escapeHtml(camp.location)} · Mitglied ${money(camp.memberFee)} / Nichtmitglied ${money(camp.nonMemberFee)}${camp.waitlistMode ? " · Warteliste" : camp.spotsRemaining === null ? "" : ` · noch ${camp.spotsRemaining} ${camp.spotsRemaining === 1 ? "Platz" : "Plätze"}`}</option>`).join("")}
+              <option value="">Bitte Camp auswählen</option>${registrationInfo.camps.map((camp) => `<option value="${camp.id}" data-shirt-available="${camp.shirtAvailable ? "true" : "false"}" data-spots-remaining="${camp.spotsRemaining ?? ""}" data-waitlist-mode="${camp.waitlistMode ? "true" : "false"}" data-club="${escapeHtml(camp.club || "")}" data-member-fee="${camp.memberFee}" data-non-member-fee="${camp.nonMemberFee}">${escapeHtml(camp.title)} · ${date(camp.startsOn)}–${date(camp.endsOn)} · ${escapeHtml(camp.location)} · Mitglied ${money(camp.memberFee)} / Nichtmitglied ${money(camp.nonMemberFee)}${camp.waitlistMode ? " · Warteliste" : camp.spotsRemaining === null ? "" : ` · noch ${camp.spotsRemaining} ${camp.spotsRemaining === 1 ? "Platz" : "Plätze"}`}</option>`).join("")}
             </select></div>
             <p class="field full waitlist-notice" id="request-waitlist-notice" hidden><strong>Alle Plätze sind belegt.</strong> Deine Anmeldung geht automatisch auf die Warteliste. Das Camp-Team meldet sich, sobald ein Platz frei wird.</p>
                 <h3 class="field full registration-section-heading">Kind</h3>
@@ -570,11 +570,12 @@ async function renderPublicHome() {
               <option value="">Keine Angabe</option>${["links", "rechts", "beidseitig"].map((foot) => `<option value="${foot}">${foot[0].toUpperCase()}${foot.slice(1)}</option>`).join("")}
             </select></div>
             <div class="field"><label for="request-favorite-club">Lieblingsverein (optional)</label><input id="request-favorite-club" name="favoriteClub" maxlength="120"></div>
-            <div class="field"><label for="request-home-club">Heimatverein (optional)</label><input id="request-home-club" name="homeClub" maxlength="120" placeholder="z. B. SG Westum/Löhndorf" title="Dein aktueller Verein, z. B. SG Westum/Löhndorf"></div>
-            <div class="field"><label for="request-team">Mannschaft (optional)</label><input id="request-team" name="team" maxlength="120" placeholder="z. B. C2, E3 oder D1" title="Beispiel: C2, E3 oder D1"></div>
-            <div class="field"><label for="request-is-member">Mitglied im Verein?</label><select id="request-is-member" name="isMember" required>
+            <div class="field"><label for="request-is-member">Mitglied bei <span class="camp-club-placeholder">Verein</span>?</label><select id="request-is-member" name="isMember" required>
               <option value="">Bitte auswählen</option><option value="yes">Ja</option><option value="no">Nein</option>
             </select></div>
+            <div class="field full fee-hint" id="request-fee-hint" hidden><small class="muted"></small></div>
+            <div class="field"><label for="request-home-club">Heimatverein (optional)</label><input id="request-home-club" name="homeClub" maxlength="120" placeholder="z. B. SG Westum/Löhndorf" title="Dein aktueller Verein, z. B. SG Westum/Löhndorf"></div>
+            <div class="field"><label for="request-team">Mannschaft (optional)</label><input id="request-team" name="team" maxlength="120" placeholder="z. B. C2, E3 oder D1" title="Beispiel: C2, E3 oder D1"></div>
             <div class="field"><label for="request-allergies">Allergien / Unverträglichkeiten (optional)</label><textarea id="request-allergies" name="allergies" maxlength="2000"></textarea></div>
             <div class="field"><label for="request-food-notes">Essenshinweise (optional)</label><textarea id="request-food-notes" name="foodNotes" maxlength="2000"></textarea></div>
             <div class="field full"><label for="request-notes">Zusätzliche Hinweise (optional)</label><textarea id="request-notes" name="notes" maxlength="5000"></textarea></div>
@@ -610,6 +611,11 @@ async function renderPublicHome() {
   const registrationContent = document.querySelector("#public-registration-content");
   const registrationToggle = document.querySelector("#public-registration-toggle");
   const registrationCampSelect = document.querySelector("#request-camp");
+  const clubPlaceholder = document.querySelector(".camp-club-placeholder");
+  const homeClubInput = document.querySelector("#request-home-club");
+  const isMemberSelect = document.querySelector("#request-is-member");
+  const feeHintField = document.querySelector("#request-fee-hint");
+  const feeHintText = feeHintField?.querySelector("small");
   const shirtField = document.querySelector("#request-shirt-field");
   const shirtSelect = document.querySelector("#request-shirt-size");
   const waitlistNotice = document.querySelector("#request-waitlist-notice");
@@ -622,6 +628,34 @@ async function renderPublicHome() {
     shirtSelect.required = shirtAvailable;
     if (!shirtAvailable) shirtSelect.value = "";
   };
+  const updateCampClubPlaceholder = () => {
+    const selectedOption = registrationCampSelect?.selectedOptions[0];
+    const clubName = selectedOption?.dataset.club || "Verein";
+    if (clubPlaceholder) clubPlaceholder.textContent = clubName;
+  };
+  const updateFeeHint = () => {
+    const selectedOption = registrationCampSelect?.selectedOptions[0];
+    const memberFee = selectedOption?.dataset.memberFee;
+    const nonMemberFee = selectedOption?.dataset.nonMemberFee;
+    const isMember = isMemberSelect?.value;
+    if (!feeHintField || !feeHintText || !memberFee || !nonMemberFee) return;
+    if (isMember === "yes") {
+      feeHintField.hidden = false;
+      feeHintText.textContent = `Beitrag für Mitglieder: ${money(memberFee)}`;
+    } else if (isMember === "no") {
+      feeHintField.hidden = false;
+      feeHintText.textContent = `Beitrag für Nichtmitglieder: ${money(nonMemberFee)}`;
+    } else {
+      feeHintField.hidden = true;
+    }
+  };
+  const autoFillHomeClub = () => {
+    const selectedOption = registrationCampSelect?.selectedOptions[0];
+    const clubName = selectedOption?.dataset.club;
+    if (isMemberSelect?.value === "yes" && clubName && homeClubInput) {
+      homeClubInput.value = clubName;
+    }
+  };
   const updateRegistrationWaitlistMode = () => {
     const waitlistMode = registrationCampSelect?.selectedOptions[0]?.dataset.waitlistMode === "true";
     if (waitlistNotice) waitlistNotice.hidden = !waitlistMode;
@@ -630,9 +664,18 @@ async function renderPublicHome() {
   registrationCampSelect?.addEventListener("change", () => {
     updateRegistrationShirtField();
     updateRegistrationWaitlistMode();
+    updateCampClubPlaceholder();
+    updateFeeHint();
+    autoFillHomeClub();
+  });
+  isMemberSelect?.addEventListener("change", () => {
+    updateFeeHint();
+    autoFillHomeClub();
   });
   updateRegistrationShirtField();
   updateRegistrationWaitlistMode();
+  updateCampClubPlaceholder();
+  updateFeeHint();
   const toggleRegistrationForm = (campId = "") => {
     if (!registrationContent || !registrationToggle) return;
     registrationContent.hidden = false;
@@ -641,6 +684,9 @@ async function renderPublicHome() {
     if (registrationCampSelect && campId) registrationCampSelect.value = campId;
     updateRegistrationShirtField();
     updateRegistrationWaitlistMode();
+    updateCampClubPlaceholder();
+    updateFeeHint();
+    autoFillHomeClub();
     registrationContent.scrollIntoView({ behavior: "smooth", block: "start" });
     if (!campId) registrationCampSelect?.focus({ preventScroll: true });
   };
@@ -675,6 +721,11 @@ async function renderPublicHome() {
     body.isMember = form.get("isMember") === "yes";
     body.emergencyPhone = form.has("emergencyPhone") ? form.get("emergencyPhone") : body.guardianPhone;
     const campLabel = registrationForm.querySelector("#request-camp").selectedOptions[0]?.textContent.trim() ?? "";
+    const selectedCampOption = registrationForm.querySelector("#request-camp").selectedOptions[0];
+    const memberFee = selectedCampOption?.dataset.memberFee;
+    const nonMemberFee = selectedCampOption?.dataset.nonMemberFee;
+    const feeInfo = body.isMember && memberFee ? `Beitrag (Mitglied): ${money(memberFee)}` :
+                    !body.isMember && nonMemberFee ? `Beitrag (Nichtmitglied): ${money(nonMemberFee)}` : "";
     const confirmationSummary = [
       `Camp: ${campLabel}`,
       `Kind: ${body.childFirstName} ${body.childLastName}`,
@@ -690,7 +741,8 @@ async function renderPublicHome() {
       `Lieblingsverein: ${body.favoriteClub || "Keine Angabe"}`,
       `Heimatverein: ${body.homeClub || "Keine Angabe"}`,
       `Mannschaft: ${body.team || "Keine Angabe"}`,
-      `Mitglied im Verein: ${body.isMember ? "Ja" : "Nein"}`,
+      `Mitglied bei ${selectedCampOption?.dataset.club || "Verein"}: ${body.isMember ? "Ja" : "Nein"}`,
+      ...(feeInfo ? [feeInfo] : []),
       `Allergien / Unverträglichkeiten: ${body.allergies || "Keine Angabe"}`,
       `Essenshinweise: ${body.foodNotes || "Keine Angabe"}`,
       `Zusätzliche Hinweise: ${body.notes || "Keine Angabe"}`,
@@ -5172,6 +5224,7 @@ function renderCampForm(camp = null) {
       <form id="camp-form">
         <div class="form-grid">
           <div class="field full"><label for="title">Titel</label><input id="title" name="title" required maxlength="120" value="${value("title")}"></div>
+          <div class="field full"><label for="club">Verein</label><input id="club" name="club" maxlength="160" placeholder="z. B. SG Westum/Löhndorf" value="${value("club")}"></div>
           <div class="field full"><label for="location">Veranstaltungsort</label><input id="location" name="location" required maxlength="160" value="${value("location")}"></div>
           <div class="field"><label for="startsOn">Beginn</label><input id="startsOn" name="startsOn" type="date" required value="${value("startsOn")}"></div>
           <div class="field"><label for="endsOn">Ende</label><input id="endsOn" name="endsOn" type="date" required value="${value("endsOn")}"></div>

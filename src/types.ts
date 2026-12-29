@@ -17,6 +17,7 @@ export interface CampRecord {
   ends_on: string;
   description: string;
   promo_markdown: string;
+  club: string;
   member_fee_cents: number;
   non_member_fee_cents: number;
   daily_start: string;

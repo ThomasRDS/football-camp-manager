@@ -196,6 +196,7 @@ const campInput = z.object({
   endsOn: z.string().regex(datePattern),
   description: z.string().max(5000).default(""),
   promoMarkdown: z.string().max(10000).default(""),
+  club: z.string().trim().max(160).default(""),
   memberFee: z.number().finite().min(0).max(99999.99),
   nonMemberFee: z.number().finite().min(0).max(99999.99),
   dailyStart: z.string().regex(timePattern),
@@ -1169,6 +1170,7 @@ export function createApplication(options: AppOptions): express.Express {
       SELECT id, title, location, starts_on, ends_on, promo_markdown AS promoMarkdown,
         flyer_file_id AS flyerFileId, flyer_mime_type AS flyerMimeType,
         flyer_original_name AS flyerOriginalName,
+        club,
         CASE WHEN logo_file_id IS NOT NULL THEN '/api/public/camps/' || id || '/logo' ELSE NULL END AS logo_url,
         EXISTS(SELECT 1 FROM camp_gallery_settings settings
           WHERE settings.camp_id = camps.id AND settings.is_public = 1 AND settings.show_on_homepage = 1)
@@ -1177,13 +1179,14 @@ export function createApplication(options: AppOptions): express.Express {
     `).all() as {
       id: string; title: string; location: string; starts_on: string; ends_on: string;
       promoMarkdown: string; flyerFileId: string | null; flyerMimeType: string;
-      flyerOriginalName: string; logo_url: string | null; gallery_visible: number;
+      flyerOriginalName: string; club: string; logo_url: string | null; gallery_visible: number;
     }[]).map((camp) => ({
       id: camp.id,
       title: camp.title,
       location: camp.location,
       starts_on: camp.starts_on,
       ends_on: camp.ends_on,
+      club: camp.club,
       logo_url: camp.logo_url,
       gallery_visible: camp.gallery_visible,
       promoHtml: renderNewsletterMarkdown(camp.promoMarkdown, () => undefined),
@@ -1276,10 +1279,11 @@ export function createApplication(options: AppOptions): express.Express {
     const today = germanCalendarDate();
     const camps: Array<{
       id: string; title: string; location: string; startsOn: string; endsOn: string;
-      shirtAvailable: number; memberFee: number; nonMemberFee: number; spotsRemaining: number | null;
+      shirtAvailable: number; club: string; memberFee: number; nonMemberFee: number; spotsRemaining: number | null;
     }> = available ? db.prepare(`SELECT c.id, c.title, c.location,
       c.starts_on AS startsOn, c.ends_on AS endsOn,
       c.shirt_available AS shirtAvailable,
+      c.club,
       c.member_fee_cents / 100.0 AS memberFee, c.non_member_fee_cents / 100.0 AS nonMemberFee,
       CASE WHEN c.max_participants IS NULL THEN NULL ELSE c.max_participants -
         (SELECT COUNT(*) FROM registrations r WHERE r.camp_id = c.id AND r.status = 'registered') END
@@ -1288,7 +1292,7 @@ export function createApplication(options: AppOptions): express.Express {
         AND (bank_transfer_enabled = 1 OR payment_link_url <> '' OR cash_payment = 1)
       ORDER BY starts_on, title`).all(today) as Array<{
         id: string; title: string; location: string; startsOn: string; endsOn: string;
-        shirtAvailable: number; memberFee: number; nonMemberFee: number; spotsRemaining: number | null;
+        shirtAvailable: number; club: string; memberFee: number; nonMemberFee: number; spotsRemaining: number | null;
       }> : [];
     response.set("Cache-Control", "no-store").json({
       available,
@@ -5501,12 +5505,12 @@ export function createApplication(options: AppOptions): express.Express {
     const input = parsed.data;
     const id = randomUUID();
     db.prepare(`
-      INSERT INTO camps (id, title, location, starts_on, ends_on, description, promo_markdown, member_fee_cents,
+      INSERT INTO camps (id, title, location, starts_on, ends_on, description, promo_markdown, club, member_fee_cents,
         non_member_fee_cents, daily_start, daily_end, max_participants, is_public, registration_open,
         shirt_available, bank_transfer_enabled, payment_recipient, payment_iban, payment_bic, payment_reference,
         payment_link_label, payment_link_url, cash_payment)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, input.title, input.location, input.startsOn, input.endsOn, input.description, input.promoMarkdown,
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, input.title, input.location, input.startsOn, input.endsOn, input.description, input.promoMarkdown, input.club,
       Math.round(input.memberFee * 100), Math.round(input.nonMemberFee * 100),
       input.dailyStart, input.dailyEnd, input.maxParticipants, Number(input.isPublic), Number(input.registrationOpen),
       Number(input.shirtAvailable), Number(input.bankTransferEnabled), input.paymentRecipient, input.paymentIban, input.paymentBic,
@@ -5523,12 +5527,12 @@ export function createApplication(options: AppOptions): express.Express {
     const input = parsed.data;
     const campId = routeId(request, "id");
     const result = db.prepare(`
-      UPDATE camps SET title = ?, location = ?, starts_on = ?, ends_on = ?, description = ?, promo_markdown = ?,
+      UPDATE camps SET title = ?, location = ?, starts_on = ?, ends_on = ?, description = ?, promo_markdown = ?, club = ?,
         member_fee_cents = ?, non_member_fee_cents = ?, daily_start = ?, daily_end = ?,
         max_participants = ?, is_public = ?, registration_open = ?, shirt_available = ?, bank_transfer_enabled = ?, payment_recipient = ?,
         payment_iban = ?, payment_bic = ?, payment_reference = ?, payment_link_label = ?,
         payment_link_url = ?, cash_payment = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
-    `).run(input.title, input.location, input.startsOn, input.endsOn, input.description, input.promoMarkdown,
+    `).run(input.title, input.location, input.startsOn, input.endsOn, input.description, input.promoMarkdown, input.club,
       Math.round(input.memberFee * 100), Math.round(input.nonMemberFee * 100),
       input.dailyStart, input.dailyEnd, input.maxParticipants, Number(input.isPublic), Number(input.registrationOpen),
       Number(input.shirtAvailable), Number(input.bankTransferEnabled), input.paymentRecipient, input.paymentIban, input.paymentBic,

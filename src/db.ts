@@ -29,6 +29,7 @@ export function initializeDatabase(db: Database.Database): void {
       ends_on TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       promo_markdown TEXT NOT NULL DEFAULT '',
+      club TEXT NOT NULL DEFAULT '',
       member_fee_cents INTEGER NOT NULL CHECK (member_fee_cents >= 0),
       non_member_fee_cents INTEGER NOT NULL CHECK (non_member_fee_cents >= 0),
       daily_start TEXT NOT NULL DEFAULT '08:00',
@@ -533,6 +534,9 @@ function migrateRegistrationPortal(db: Database.Database): void {
   const campColumns = db.pragma("table_info(camps)") as { name: string }[];
   if (!campColumns.some((column) => column.name === "registration_open")) {
     db.exec("ALTER TABLE camps ADD COLUMN registration_open INTEGER NOT NULL DEFAULT 0 CHECK (registration_open IN (0, 1))");
+  }
+  if (!campColumns.some((column) => column.name === "club")) {
+    db.exec("ALTER TABLE camps ADD COLUMN club TEXT NOT NULL DEFAULT ''");
   }
   const paymentColumns: [string, string][] = [
     ["max_participants", "INTEGER CHECK (max_participants IS NULL OR max_participants > 0)"],
