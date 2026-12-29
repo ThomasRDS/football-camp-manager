@@ -4381,6 +4381,8 @@ async function renderCampTournaments(campId, tournamentId = null) {
         <section class="toolbar"><h3>Teams und Spieler/innen</h3>
           ${!tournament.matches.length || tournament.matches.some(m => m.homeScore === null || m.awayScore === null) ?
             `<button type="button" class="button" id="open-player-assignment-modal" data-tournament-id="${tournamentId}" data-camp-id="${campId}">Spieler zuweisen</button>` : ""}
+          ${tournament.system === "worldCup" && !tournament.knockoutStarted && tournament.matches.filter(m => m.bracket === "groups").some(m => m.homeScore === null || m.awayScore === null) ?
+            `<button type="button" class="button" id="open-group-assignment-modal">Gruppenzugehörigkeit ändern</button>` : ""}
         </section>
         ${tournament.teams.length ? `<div class="grid">${tournament.teams.map((team) => `<article class="card tournament-team" data-team-id="${team.id}">
           ${tournament.matches.length ? `<h3>${escapeHtml(team.name)}</h3>` : `<form class="rename-tournament-team actions"><input name="name" maxlength="80" required value="${escapeHtml(team.name)}" aria-label="Teamname">
@@ -5634,7 +5636,7 @@ function openGroupAssignmentModal(tournamentId, campId, tournament) {
       });
 
       try {
-        await api(`/api/tournaments/${tournamentId}/groups`, {
+        await api(`/api/camps/${campId}/tournaments/${tournamentId}/groups`, {
           method: "PUT",
           body: JSON.stringify({ groups: newGroups })
         });

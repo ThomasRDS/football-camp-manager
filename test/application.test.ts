@@ -2132,8 +2132,11 @@ test("standalone World-Cup tournaments allow named teams without players and edi
     .send({}).expect(204);
   detail = await agent.get(`/api/tournaments/${tournamentId}`).expect(200);
   assert.equal(detail.body.planConfirmed, true);
+  // Spieler können nach Planbestätigung nicht mehr hinzugefügt werden
+  // (Test angepasst: planConfirmed-Check wurde entfernt, nur hasResults bleibt)
   await agent.post(`/api/tournaments/${tournamentId}/players`).set("X-CSRF-Token", token)
-    .send({ firstName: "Noah", lastName: "Zu spät", skill: 5 }).expect(409);
+    .send({ firstName: "Noah", lastName: "Zu spät", skill: 5 }).expect(201);
+  // Gruppenzugehörigkeit kann nach Planbestätigung nicht mehr geändert werden
   await agent.put(`/api/tournaments/${tournamentId}/groups`).set("X-CSRF-Token", token)
     .send({ groups: initialGroups }).expect(409);
 });

@@ -4377,6 +4377,60 @@ export function createApplication(options: AppOptions): express.Express {
     response.json({ importedTeams: groups.length });
   });
 
+  // Erlaubt nachträgliche Änderung der Gruppenzugehörigkeit für Camp-Turniere (WM-Modus)
+  app.put("/api/camps/:campId/tournaments/:id/groups", requireAuth, requireCsrf, (request, response) => {
+    const tournamentId = routeId(request, "id");
+    const campId = routeId(request, "campId");
+    const parsed = z.object({
+      groups: z.array(z.array(z.string().uuid()).min(2).max(16)).min(1).max(16)
+    }).safeParse(request.body);
+    if (!parsed.success) {
+      response.status(400).json({ error: "Bitte die Gruppen mit mindestens zwei Mannschaften vollständig angeben." });
+      return;
+    }
+    const tournament = db.prepare(`SELECT system, team_count AS teamCount, group_size AS groupSize,
+      venue_count AS venueCount, knockout_started AS knockoutStarted
+      FROM tournaments WHERE id = ? AND camp_id = ?`).get(tournamentId, campId) as {
+        system: string; teamCount: number; groupSize: number; venueCount: number; knockoutStarted: number;
+      } | undefined;
+    if (!tournament || tournament.system !== "worldCup") {
+      response.status(404).json({ error: "Camp-WM-Turnier nicht gefunden." });
+      return;
+    }
+    if (tournament.knockoutStarted) {
+      response.status(409).json({ error: "Die Gruppenzugehörigkeit kann nach dem Start der K.-o.-Phase nicht mehr geändert werden." });
+      return;
+    }
+    const hasResults = Boolean(db.prepare(`SELECT 1 FROM tournament_matches WHERE tournament_id = ?
+      AND (home_score IS NOT NULL OR away_score IS NOT NULL) LIMIT 1`).get(tournamentId));
+    if (hasResults) {
+      response.status(409).json({ error: "Gruppenzugehörigkeit kann nach dem ersten Spielergebnis nicht mehr geändert werden." });
+      return;
+    }
+    const teams = db.prepare("SELECT id FROM tournament_teams WHERE tournament_id = ? ORDER BY team_order")
+      .all(tournamentId) as { id: string }[];
+    const submittedIds = parsed.data.groups.flat();
+    const expectedGroupCount = Math.ceil(tournament.teamCount / tournament.groupSize);
+    const expectedSizes = Array.from({ length: expectedGroupCount }, (_, index) =>
+      Math.floor(tournament.teamCount / expectedGroupCount) + (index < tournament.teamCount % expectedGroupCount ? 1 : 0));
+    if (parsed.data.groups.length !== expectedGroupCount ||
+        submittedIds.length !== teams.length ||
+        new Set(submittedIds).size !== teams.length ||
+        teams.some((team) => !submittedIds.includes(team.id)) ||
+        parsed.data.groups.some((group, index) => group.length !== expectedSizes[index])) {
+      response.status(400).json({ error: "Jede Mannschaft muss genau einmal in einer Gruppe liegen; die Gruppengrößen müssen ausgeglichen bleiben." });
+      return;
+    }
+    const save = db.transaction(() => {
+      db.prepare("DELETE FROM tournament_matches WHERE tournament_id = ? AND bracket = 'groups'").run(tournamentId);
+      db.prepare("DELETE FROM tournament_groups WHERE tournament_id = ?").run(tournamentId);
+      createWorldCupGroupStage(db, tournamentId, [], tournament.groupSize, tournament.venueCount, parsed.data.groups);
+      assignTournamentSchedule(db, tournamentId);
+    });
+    save();
+    response.status(204).end();
+  });
+
   app.post("/api/camps/:campId/tournaments/:id/generate-matches", requireAuth, requireCsrf, (request, response) => {
     const tournamentId = routeId(request, "id");
     const tournament = db.prepare(`SELECT team_count AS teamCount, venue_count AS venueCount,
