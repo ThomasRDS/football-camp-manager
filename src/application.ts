@@ -3434,6 +3434,7 @@ export function createApplication(options: AppOptions): express.Express {
         registrationId: string; participantId: string; firstName: string; lastName: string;
         birthDate: string; emergencyPhone: string; lastEventType: "check_in" | "check_out" | "absence" | null;
         lastReason: string | null; lastRecordedAt: string | null;
+        isCoach: number; isCaregiver: number;
       }[];
     const events = db.prepare(`SELECT event.registration_id AS registrationId,
       event.event_type AS type, event.reason, event.recorded_at AS recordedAt
