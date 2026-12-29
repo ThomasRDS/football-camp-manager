@@ -3645,9 +3645,19 @@ export function createApplication(options: AppOptions): express.Express {
       ORDER BY p.last_name, p.first_name`).all(campId) as {
       id: string; feeCents: number; registeredAt: string; firstName: string; lastName: string;
     }[];
+    const paidFeeEntries = db.prepare(`SELECT r.id, r.fee_cents AS amountCents, r.registered_at AS date,
+      r.payment_status AS paymentStatus, p.first_name AS firstName, p.last_name AS lastName,
+      'Teilnahmebeitrag' AS category, 'Teilnahmebeitrag: ' || p.last_name || ', ' || p.first_name AS description
+      FROM registrations r JOIN participants p ON p.id = r.participant_id
+      WHERE r.camp_id = ? AND r.status = 'registered' AND r.payment_status = 'paid'
+      ORDER BY r.registered_at DESC`).all(campId) as {
+      id: string; amountCents: number; date: string; paymentStatus: string;
+      firstName: string; lastName: string; category: string; description: string;
+    }[];
     const actualIncomeCents = registrations.paidFeesCents + manual.incomeCents;
     response.json({
       entries,
+      paidFeeEntries,
       openRegistrations,
       summary: {
         paidFeesCents: registrations.paidFeesCents,

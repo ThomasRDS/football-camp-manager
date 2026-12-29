@@ -63,6 +63,22 @@ tr:last-child td { border-bottom: 0; }
 .registration-list-controls .field { margin: 0; }
 .participant-sort { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: .2rem; }
 .participant-sort:hover { color: var(--green-dark); text-decoration: underline; }
+.finance-entry-income { background: #f0f9f3; }
+.finance-entry-income td { color: #1a6b3c; }
+.finance-entry-expense { background: #fdf5f4; }
+.finance-entry-expense td { color: #9d2727; }
+.finance-entry-fee { background: #f0f7ff; }
+.finance-entry-fee td { color: #1a5276; }
+.finance-balance-card { border-left: 4px solid var(--primary); }
+.finance-balance-card.negative { border-left-color: #c0392b; }
+.finance-balance-card.negative .metric { color: #c0392b; }
+.finance-outstanding-card { border-left: 4px solid #e6c46c; }
+.finance-outstanding-card .metric { color: #9a7d0a; }
+.finance-metric-group { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.finance-metric-group .card { padding: .8rem 1rem; }
+.finance-metric-group .metric { font-size: 1.4rem; }
+.finance-metric-group .muted { font-size: .82rem; }
+.finance-summary-heading { font-size: .82rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 .5rem; }
 .table-wrap .toolbar select, form.toolbar select { width: auto; padding: .45rem .6rem; }
 .form-card { max-width: 580px; margin: 2.5rem auto; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem 1rem; }

@@ -3485,20 +3485,59 @@ async function renderCampFinances(campId) {
   const camp = camps.find((item) => item.id === campId) ?? (await api(`/api/camps/${campId}`)).camp;
   const result = await api(`/api/camps/${campId}/finances`);
   const today = localDateValue();
+  const savedFinanceSort = (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("teamcamp-finance-sort") ?? "");
+      if (saved && typeof saved.column === "string" && ["date", "type", "category", "description", "amount"].includes(saved.column) && ["asc", "desc"].includes(saved.direction)) return saved;
+    } catch { /* ignore */ }
+    return { column: "date", direction: "desc" };
+  })();
+  let financeSort = savedFinanceSort;
+  const persistFinanceSort = () => {
+    try { localStorage.setItem("teamcamp-finance-sort", JSON.stringify(financeSort)); } catch { /* ignore */ }
+  };
+  const financeSortValue = (entry, column) => {
+    switch (column) {
+      case "date": return entry.date;
+      case "type": return entry.type === "income" ? "Einnahme" : "Ausgabe";
+      case "category": return entry.category;
+      case "description": return entry.description;
+      case "amount": return entry.amountCents;
+      default: return entry.date;
+    }
+  };
+  const financeSortIndicator = (column) => financeSort.column === column
+    ? (financeSort.direction === "asc" ? " ▲" : " ▼") : "";
+  const financeSortableHeader = (column, label) => `<th><button type="button" class="participant-sort finance-sort" data-column="${column}">${label}${financeSortIndicator(column)}</button></th>`;
+  const allBookings = [
+    ...(result.paidFeeEntries ?? []).map((entry) => ({ ...entry, _isFee: true })),
+    ...result.entries
+  ].sort((left, right) => {
+    const factor = financeSort.direction === "asc" ? 1 : -1;
+    const leftValue = financeSortValue(left, financeSort.column);
+    const rightValue = financeSortValue(right, financeSort.column);
+    if (typeof leftValue === "number" && typeof rightValue === "number") return (leftValue - rightValue) * factor;
+    return String(leftValue).localeCompare(String(rightValue), "de") * factor;
+  });
+  const balanceNegative = result.summary.balanceCents < 0;
   appRoot.innerHTML = `
     ${campMenuMarkup(camp, "finances")}
     <section class="camp-content camp-module-content">
       <section class="page-heading"><div><h2>Finanzen</h2>
         <p class="muted">Bezahlte Teilnahmebeiträge und manuelle Buchungen bleiben getrennt nachvollziehbar. Offene Beiträge zählen nicht zum Ist-Saldo.</p></div>
         <div class="actions"><button class="button primary" type="button" id="finance-new-booking">+ Neue Buchung</button></div></section>
-      <section class="grid" aria-label="Finanzübersicht">
+      <div class="finance-metric-group" aria-label="Finanzübersicht">
+        <article class="card finance-balance-card${balanceNegative ? " negative" : ""}"><div class="muted">Saldo</div><div class="metric">${money(result.summary.balanceCents / 100)}</div></article>
+        <article class="card"><div class="muted">Einnahmen (Ist)</div><div class="metric">${money(result.summary.actualIncomeCents / 100)}</div></article>
+        <article class="card"><div class="muted">Ausgaben</div><div class="metric">${money(result.summary.manualExpenseCents / 100)}</div></article>
+        <article class="card finance-outstanding-card"><div class="muted">Ausstehend</div><div class="metric">${money(result.summary.outstandingCents / 100)}</div></article>
+      </div>
+      <details class="panel"><summary class="muted" style="cursor:pointer;font-size:.85rem">Detailübersicht</summary>
+      <div class="grid" style="margin-top:.8rem" aria-label="Finanz-Detailübersicht">
         <article class="card"><div class="muted">Teilnahmebeiträge (bezahlt)</div><div class="metric">${money(result.summary.paidFeesCents / 100)}</div></article>
         <article class="card"><div class="muted">Manuelle Einnahmen</div><div class="metric">${money(result.summary.manualIncomeCents / 100)}</div></article>
-        <article class="card"><div class="muted">Einnahmen (Ist)</div><div class="metric">${money(result.summary.actualIncomeCents / 100)}</div></article>
-        <article class="card"><div class="muted">Ausstehend</div><div class="metric">${money(result.summary.outstandingCents / 100)}</div></article>
-        <article class="card"><div class="muted">Ausgaben</div><div class="metric">${money(result.summary.manualExpenseCents / 100)}</div></article>
-        <article class="card"><div class="muted">Saldo</div><div class="metric">${money(result.summary.balanceCents / 100)}</div></article>
-      </section>
+      </div>
+      </details>
       ${result.openRegistrations?.length ? `<section class="toolbar"><h3>Offene Beiträge (${result.openRegistrations.length})</h3></section>
       <div class="panel"><div class="table-wrap"><table><thead><tr><th>Name</th><th>Anmeldedatum</th><th>Beitrag</th><th>Aktion</th></tr></thead><tbody>
         ${result.openRegistrations.map((row) => `<tr>
@@ -3510,7 +3549,7 @@ async function renderCampFinances(campId) {
       <details id="finance-form-details" class="panel form-card">
         <summary class="button" style="cursor:pointer;list-style:none">+ Neue Buchung</summary>
         <form id="finance-form">
-          <h3>Manuelle Buchung erfassen</h3>
+          <h3>Buchung erfassen</h3>
           <p class="muted">Teilnahmegebühren werden automatisch aus den Zahlungen berechnet und hier nicht manuell eingetragen.</p>
           ${financeEntryFormMarkup(null, today)}
           <div class="actions">
@@ -3518,17 +3557,38 @@ async function renderCampFinances(campId) {
           </div>
         </form>
       </details>
-      <section class="toolbar"><h3>Manuelle Buchungen</h3></section>
-      ${result.entries.length ? `<div class="table-wrap"><table><thead><tr><th>Datum</th><th>Typ</th><th>Kategorie</th><th>Beschreibung</th><th>Betrag</th><th>Aktionen</th></tr></thead><tbody>
-        ${result.entries.map((entry) => `<tr>
-          <td>${date(entry.date)}</td><td>${entry.type === "income" ? "Einnahme" : "Ausgabe"}</td>
+      <section class="toolbar"><h3>Buchungen</h3>
+        <span class="muted">${allBookings.length} Einträge</span></section>
+      ${allBookings.length ? `<div class="table-wrap"><table class="finance-bookings-table"><thead><tr>
+        ${financeSortableHeader("date", "Datum")}
+        ${financeSortableHeader("type", "Typ")}
+        ${financeSortableHeader("category", "Kategorie")}
+        ${financeSortableHeader("description", "Beschreibung")}
+        ${financeSortableHeader("amount", "Betrag")}
+        <th>Aktionen</th></tr></thead><tbody>
+        ${allBookings.map((entry) => {
+          const rowClass = entry._isFee ? "finance-entry-fee" : entry.type === "income" ? "finance-entry-income" : "finance-entry-expense";
+          const typeLabel = entry._isFee ? "Teilnahmebeitrag" : entry.type === "income" ? "Einnahme" : "Ausgabe";
+          return `<tr class="${rowClass}">
+          <td>${date(entry.date)}</td><td>${typeLabel}</td>
           <td>${escapeHtml(entry.category)}</td><td>${escapeHtml(entry.description)}</td>
-          <td>${money(entry.amountCents / 100)}</td>
-          <td><div class="actions"><button class="button edit-finance-entry" data-id="${entry.id}">Bearbeiten</button>
-            <button class="button danger delete-finance-entry" data-id="${entry.id}">Löschen</button></div></td>
-        </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine manuellen Buchungen für dieses Camp.</div>`}
+          <td>${entry._isFee ? "+" : entry.type === "income" ? "+" : "−"}${money(Math.abs(entry.amountCents) / 100)}</td>
+          <td>${entry._isFee ? `<span class="muted">Automatisch</span>` : `<div class="actions"><button class="button edit-finance-entry" data-id="${entry.id}">Bearbeiten</button>
+            <button class="button danger delete-finance-entry" data-id="${entry.id}">Löschen</button></div>`}</td>
+        </tr>`;
+        }).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine Buchungen für dieses Camp.</div>`}
     </section>`;
   wireCampMenu(campId, "finances");
+  document.querySelectorAll(".finance-sort").forEach((button) => button.addEventListener("click", () => {
+    const column = button.dataset.column;
+    if (financeSort.column === column) {
+      financeSort = { column, direction: financeSort.direction === "asc" ? "desc" : "asc" };
+    } else {
+      financeSort = { column, direction: "asc" };
+    }
+    persistFinanceSort();
+    renderCampFinances(campId);
+  }));
   document.querySelector("#finance-new-booking")?.addEventListener("click", () => {
     const details = document.querySelector("#finance-form-details");
     if (details) details.open = true;
