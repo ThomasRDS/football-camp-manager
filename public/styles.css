@@ -59,6 +59,8 @@ tr:last-child td { border-bottom: 0; }
 .participants-preset-kompakt td, .participants-preset-kompakt th { padding: .3rem .45rem; font-size: .85rem; }
 .participants-preset-standard td, .participants-preset-standard th { padding: .4rem .55rem; font-size: .88rem; }
 .participants-preset-ausfuehrlich td { vertical-align: top; }
+.registration-list-controls { align-items: flex-end; }
+.registration-list-controls .field { margin: 0; }
 .participant-sort { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; display: inline-flex; align-items: center; gap: .2rem; }
 .participant-sort:hover { color: var(--green-dark); text-decoration: underline; }
 .table-wrap .toolbar select, form.toolbar select { width: auto; padding: .45rem .6rem; }

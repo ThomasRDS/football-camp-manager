@@ -3420,7 +3420,8 @@ export function createApplication(options: AppOptions): express.Express {
     const registrations = db.prepare(`SELECT r.id AS registrationId, p.id AS participantId,
       p.first_name AS firstName, p.last_name AS lastName, p.birth_date AS birthDate,
       p.emergency_phone AS emergencyPhone, ae.event_type AS lastEventType,
-      ae.reason AS lastReason, ae.recorded_at AS lastRecordedAt
+      ae.reason AS lastReason, ae.recorded_at AS lastRecordedAt,
+      p.is_coach AS isCoach, p.is_caregiver AS isCaregiver
       FROM registrations r JOIN participants p ON p.id = r.participant_id
       LEFT JOIN camp_attendance_events ae ON ae.id = (
         SELECT event.id FROM camp_attendance_events event
@@ -3454,16 +3455,21 @@ export function createApplication(options: AppOptions): express.Express {
           : registration.lastEventType === "absence" ? "absent" : "expected",
       events: historyByRegistration.get(registration.registrationId) ?? []
     }));
+    const children = participants.filter((participant) => !participant.isCoach && !participant.isCaregiver);
+    const staff = participants.filter((participant) => participant.isCoach || participant.isCaregiver);
+    const summaryCounts = (list: typeof participants) => ({
+      registeredCount: list.length,
+      presentCount: list.filter((participant) => participant.state === "present").length,
+      expectedCount: list.filter((participant) => participant.state === "expected").length,
+      absentCount: list.filter((participant) => participant.state === "absent").length,
+      checkedOutCount: list.filter((participant) => participant.state === "checked_out").length
+    });
     response.set("Cache-Control", "private, no-store").json({
       date: dateValue,
-      participants,
-      summary: {
-        registeredCount: participants.length,
-        presentCount: participants.filter((participant) => participant.state === "present").length,
-        expectedCount: participants.filter((participant) => participant.state === "expected").length,
-        absentCount: participants.filter((participant) => participant.state === "absent").length,
-        checkedOutCount: participants.filter((participant) => participant.state === "checked_out").length
-      }
+      participants: children,
+      staff,
+      summary: summaryCounts(children),
+      staffSummary: summaryCounts(staff)
     });
   });
 

@@ -2885,7 +2885,23 @@ function renderRegistrationEditor(registration, onSaved) {
   editor.id = "registration-editor";
   editor.className = "panel form-card";
   editor.innerHTML = `
-    <h2>Anmeldung für ${escapeHtml(registration.campTitle)} bearbeiten</h2>
+    <h2>Anmeldung für ${escapeHtml(registration.lastName)}, ${escapeHtml(registration.firstName)} (${escapeHtml(registration.campTitle)}) bearbeiten</h2>
+    <div class="form-grid" style="margin-bottom:1rem">
+      <div class="field"><span class="field-label">Name</span><span>${escapeHtml(registration.lastName)}, ${escapeHtml(registration.firstName)}</span></div>
+      <div class="field"><span class="field-label">Geburtsdatum</span><span>${registration.birthDate ? date(registration.birthDate) : "–"}</span></div>
+      <div class="field"><span class="field-label">E-Mail</span><span>${escapeHtml(registration.email || "–")}</span></div>
+      <div class="field"><span class="field-label">Telefon</span><span>${escapeHtml(registration.phone || "–")}</span></div>
+      <div class="field"><span class="field-label">Notfalltelefon</span><span>${escapeHtml(registration.emergencyPhone || "–")}</span></div>
+      <div class="field"><span class="field-label">Adresse</span><span>${escapeHtml(registration.address || "–")}</span></div>
+      <div class="field"><span class="field-label">Mitgliedschaft (Anmeldung)</span><span>${registration.isMemberAtRegistration ? "Ja" : "Nein"}</span></div>
+      <div class="field"><span class="field-label">Anmeldedatum</span><span>${date(String(registration.registeredAt).slice(0, 10))}</span></div>
+      <div class="field"><span class="field-label">Abzeichen</span><span>${registration.bestBadgeScore === null ? "–" : `${registration.bestBadgeScore} · ${escapeHtml(registration.bestBadgeLevel)}`}</span></div>
+      <div class="field"><span class="field-label">Heimatverein</span><span>${escapeHtml(registration.homeClub || "–")}</span></div>
+      <div class="field"><span class="field-label">Mannschaft</span><span>${escapeHtml(registration.team || "–")}</span></div>
+      <div class="field"><span class="field-label">Essenshinweise (Profil)</span><span>${escapeHtml(registration.foodNotes || "–")}</span></div>
+      <div class="field full"><span class="field-label">Profil-Allergien</span><span>${escapeHtml(registration.profileAllergies || "–")}</span></div>
+      <div class="field full"><span class="field-label">Profil-Hinweise</span><span>${escapeHtml(registration.profileNotes || "–")}</span></div>
+    </div>
     <form id="registration-details-form"><div class="form-grid">
       <div class="field"><label for="registration-skill">Fester Skill (1–10)</label><input id="registration-skill" name="skill" type="number" min="1" max="10" step="1" required value="${registration.skill}"></div>
       <div class="field"><label for="registration-position">Lieblingsposition</label><select id="registration-position" name="position" required>
@@ -3074,7 +3090,7 @@ async function renderCampRegistrations(campId) {
     ${!available.length ? `<div class="panel empty" style="margin-top:.5rem">Alle Personen im Pool sind bereits angemeldet oder der Teilnehmer-Pool ist leer.</div>` : ""}
     <section class="toolbar"><h2>Anmeldungen</h2>
       <a class="button" href="/api/camps/${campId}/registrations/export.csv" download>Teilnehmerliste als CSV exportieren</a></section>
-    <section class="panel toolbar registration-list-controls" aria-label="Teilnehmerliste filtern und sortieren">
+    <section class="panel toolbar registration-list-controls align-end" aria-label="Teilnehmerliste filtern und sortieren">
       <label class="field">Suche
         <input id="registration-search" type="search" placeholder="Name, Position, Kontakt oder Hinweis" autocomplete="off">
       </label>
@@ -3086,15 +3102,16 @@ async function renderCampRegistrations(campId) {
           <option value="shirtSize">Trikotgröße</option><option value="position">Lieblingsposition</option>
         </select>
       </label>
-      <button class="button" id="registration-sort-direction" type="button">Aufsteigend</button>
-      <label for="registration-preset" style="margin-left:auto">Anzeige</label>
+      <button class="button" id="registration-sort-direction" type="button" style="align-self:flex-end">Aufsteigend</button>
+      <label class="field" for="registration-preset" style="margin-left:auto">Anzeige
       <select id="registration-preset" aria-label="Spaltenanzeige wählen">
         <option value="kompakt" ${savedPreset === "kompakt" ? "selected" : ""}>Kompakt</option>
         <option value="standard" ${savedPreset === "standard" ? "selected" : ""}>Standard</option>
         <option value="ausfuehrlich" ${savedPreset === "ausfuehrlich" ? "selected" : ""}>Ausführlich</option>
       </select>
+      </label>
     </section>
-    <div class="table-wrap camp-registration-table-wrap"><table class="camp-registration-roster"><thead><tr><th>Name</th><th>Alter</th><th>Status</th><th>Mitglied (Anmeldung)</th><th>Skill</th><th>Abzeichen</th><th>Shirt</th><th>Lieblingsposition</th><th>Gebühr</th><th>Anmeldedatum</th><th>Zahlung</th><th>Aktionen</th></tr></thead>
+    <div class="table-wrap camp-registration-table-wrap"><table class="camp-registration-roster"><thead id="camp-registration-head"></thead>
       <tbody id="camp-registration-rows"></tbody></table></div>
     <div id="camp-registration-cards" class="camp-registration-cards" aria-label="Camp-Anmeldungen"></div>
     <div id="camp-registration-summary"></div>
@@ -3116,6 +3133,11 @@ async function renderCampRegistrations(campId) {
     const updateRegistrationRows = () => {
       const rows = visibleRegistrations();
       const preset = registrationPreset();
+      const table = document.querySelector(".camp-registration-roster");
+      table.classList.remove("participants-preset-kompakt", "participants-preset-standard", "participants-preset-ausfuehrlich");
+      table.classList.add(`participants-preset-${preset}`);
+      document.querySelector("#camp-registration-head").innerHTML = `<tr>
+        <th>Name</th><th>Alter</th><th>Status</th>${preset !== "kompakt" ? "<th>Mitglied (Anmeldung)</th><th>Skill</th>" : ""}${preset === "ausfuehrlich" ? "<th>Abzeichen</th><th>Shirt</th><th>Lieblingsposition</th>" : ""}<th>Gebühr</th>${preset === "ausfuehrlich" ? "<th>Anmeldedatum</th>" : ""}<th>Zahlung</th><th>Aktionen</th></tr>`;
       registrationRows.innerHTML = rows.length ? rows.map((row) => `<tr class="${row.status === "cancelled" ? "muted" : ""}${row.status === "waitlist" ? " waitlist-row" : ""}">
         <td data-label="Name">${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</td>
         <td data-label="Alter">${ageAtCampStart(row.birthDate)}</td>
@@ -3291,6 +3313,18 @@ async function renderCampAttendance(campId, selectedDate = null) {
           </div>
         </details>`).join("")}
       </div>` : `<div class="panel empty">Für diesen Tag sind keine aktiven Teilnehmenden angemeldet.</div>`}
+      ${result.staff?.length ? `<section class="toolbar"><h2>Trainer und Betreuer</h2></section>
+      <div class="table-wrap attendance-table-wrap"><table class="attendance-roster"><thead><tr>
+        <th>Name</th><th>Rolle</th><th>Status</th><th>Letzter Eintrag</th><th>Aktion</th>
+      </tr></thead><tbody>
+        ${result.staff.map((person) => `<tr>
+          <td data-label="Name"><strong>${escapeHtml(person.lastName)}, ${escapeHtml(person.firstName)}</strong></td>
+          <td data-label="Rolle">${person.isCoach ? "Trainer/in" : "Betreuer/in"}</td>
+          <td data-label="Status"><span class="attendance-state attendance-state-${person.state}">${stateLabels[person.state]}</span></td>
+          <td data-label="Letzter Eintrag">${lastAttendanceMarkup(person)}</td>
+          <td data-label="Aktion"><div class="actions">${attendanceActionMarkup(person)}</div></td>
+        </tr>`).join("")}
+      </tbody></table></div>` : ""}
     </section>`;
   wireCampMenu(campId, "attendance");
   document.querySelectorAll(".attendance-history-toggle").forEach((button) => button.addEventListener("click", () => {
