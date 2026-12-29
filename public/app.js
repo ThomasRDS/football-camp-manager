@@ -1862,7 +1862,7 @@ async function renderBeamer() {
           ${publicToken
             ? `<a class="beamer-qr-link" href="/turnier/${encodeURIComponent(publicToken)}" target="_blank" rel="noopener noreferrer">
                 <img class="beamer-qr" src="/api/public/tournaments/${encodeURIComponent(publicToken)}/qr.svg" alt="">
-                <span><strong>Plan scannen</strong><small>Ergebnisse</small></span></a>`
+              </a>`
             : `<span class="beamer-status">Intern</span>`}
         </div>
       </header>
