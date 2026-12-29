@@ -79,6 +79,19 @@ tr:last-child td { border-bottom: 0; }
 .finance-metric-group .metric { font-size: 1.4rem; }
 .finance-metric-group .muted { font-size: .82rem; }
 .finance-summary-heading { font-size: .82rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0 0 .5rem; }
+.finance-guv { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; margin-bottom: 1.25rem; }
+.finance-guv-column { background: var(--white); border: 1px solid var(--border); border-radius: .8rem; padding: .9rem 1rem; box-shadow: 0 2px 8px #173b2910; }
+.finance-guv-title { margin: 0 0 .5rem; font-size: .82rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.finance-guv-table { width: 100%; border-collapse: collapse; min-width: 0; }
+.finance-guv-table td { padding: .3rem 0; border-bottom: 1px dashed var(--border); font-size: .92rem; }
+.finance-guv-table tr:last-child td { border-bottom: 0; }
+.finance-guv-amount { text-align: right; font-weight: 650; white-space: nowrap; }
+.finance-guv-total td { font-weight: 750; border-top: 2px solid var(--dark); border-bottom: 0; padding-top: .45rem; }
+.finance-guv-result { border-left: 4px solid var(--primary); }
+.finance-guv-result.negative { border-left-color: #c0392b; }
+.finance-guv-result.negative .finance-guv-amount { color: #c0392b; }
+.finance-guv-note { margin-top: .5rem; font-size: .82rem; color: var(--muted); }
+.finance-payment-table .pill { font-size: .8rem; padding: .15rem .5rem; }
 .table-wrap .toolbar select, form.toolbar select { width: auto; padding: .45rem .6rem; }
 .form-card { max-width: 580px; margin: 2.5rem auto; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem 1rem; }

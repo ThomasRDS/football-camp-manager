@@ -3499,13 +3499,36 @@ async function renderCampFinances(campId) {
   const financeSortValue = (entry, column) => {
     switch (column) {
       case "date": return entry.date;
-      case "type": return entry.type === "income" ? "Einnahme" : "Ausgabe";
+      case "type": return entry._isFee ? "Teilnahmebeitrag" : entry.type === "income" ? "Einnahme" : "Ausgabe";
       case "category": return entry.category;
       case "description": return entry.description;
       case "amount": return entry.amountCents;
       default: return entry.date;
     }
   };
+  const savedPaymentSort = (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("teamcamp-payment-sort") ?? "");
+      if (saved && typeof saved.column === "string" && ["name", "fee", "status", "paidAt"].includes(saved.column) && ["asc", "desc"].includes(saved.direction)) return saved;
+    } catch { /* ignore */ }
+    return { column: "name", direction: "asc" };
+  })();
+  let paymentSort = savedPaymentSort;
+  const persistPaymentSort = () => {
+    try { localStorage.setItem("teamcamp-payment-sort", JSON.stringify(paymentSort)); } catch { /* ignore */ }
+  };
+  const paymentSortValue = (row, column) => {
+    switch (column) {
+      case "name": return `${row.lastName}, ${row.firstName}`;
+      case "fee": return row.feeCents;
+      case "status": return row.paymentStatus === "paid" ? "1" : "0";
+      case "paidAt": return row.paidAt ?? "";
+      default: return `${row.lastName}, ${row.firstName}`;
+    }
+  };
+  const paymentSortIndicator = (column) => paymentSort.column === column
+    ? (paymentSort.direction === "asc" ? " ▲" : " ▼") : "";
+  const paymentSortableHeader = (column, label) => `<th><button type="button" class="participant-sort payment-sort" data-column="${column}">${label}${paymentSortIndicator(column)}</button></th>`;
   const financeSortIndicator = (column) => financeSort.column === column
     ? (financeSort.direction === "asc" ? " ▲" : " ▼") : "";
   const financeSortableHeader = (column, label) => `<th><button type="button" class="participant-sort finance-sort" data-column="${column}">${label}${financeSortIndicator(column)}</button></th>`;
@@ -3520,32 +3543,59 @@ async function renderCampFinances(campId) {
     return String(leftValue).localeCompare(String(rightValue), "de") * factor;
   });
   const balanceNegative = result.summary.balanceCents < 0;
+  const paymentRows = [...(result.paymentRows ?? [])].sort((left, right) => {
+    const factor = paymentSort.direction === "asc" ? 1 : -1;
+    const leftValue = paymentSortValue(left, paymentSort.column);
+    const rightValue = paymentSortValue(right, paymentSort.column);
+    if (typeof leftValue === "number" && typeof rightValue === "number") return (leftValue - rightValue) * factor;
+    return String(leftValue).localeCompare(String(rightValue), "de") * factor;
+  });
+  const paidCount = paymentRows.filter((row) => row.paymentStatus === "paid").length;
+  const openCount = paymentRows.length - paidCount;
+  const paidTotalCents = paymentRows.filter((row) => row.paymentStatus === "paid").reduce((sum, row) => sum + row.feeCents, 0);
+  const openTotalCents = paymentRows.filter((row) => row.paymentStatus === "open").reduce((sum, row) => sum + row.feeCents, 0);
+  const totalFeeCents = paidTotalCents + openTotalCents;
+  const incomeTotalCents = result.summary.actualIncomeCents;
+  const expenseTotalCents = result.summary.manualExpenseCents;
   appRoot.innerHTML = `
     ${campMenuMarkup(camp, "finances")}
     <section class="camp-content camp-module-content">
       <section class="page-heading"><div><h2>Finanzen</h2>
-        <p class="muted">Bezahlte Teilnahmebeiträge und manuelle Buchungen bleiben getrennt nachvollziehbar. Offene Beiträge zählen nicht zum Ist-Saldo.</p></div>
+        <p class="muted">GuV-Übersicht, alle Buchungen und der Zahlungsstatus aller Teilnehmenden auf einen Blick.</p></div>
         <div class="actions"><button class="button primary" type="button" id="finance-new-booking">+ Neue Buchung</button></div></section>
-      <div class="finance-metric-group" aria-label="Finanzübersicht">
-        <article class="card finance-balance-card${balanceNegative ? " negative" : ""}"><div class="muted">Saldo</div><div class="metric">${money(result.summary.balanceCents / 100)}</div></article>
-        <article class="card"><div class="muted">Einnahmen (Ist)</div><div class="metric">${money(result.summary.actualIncomeCents / 100)}</div></article>
-        <article class="card"><div class="muted">Ausgaben</div><div class="metric">${money(result.summary.manualExpenseCents / 100)}</div></article>
-        <article class="card finance-outstanding-card"><div class="muted">Ausstehend</div><div class="metric">${money(result.summary.outstandingCents / 100)}</div></article>
+      <section class="finance-guv" aria-label="Gewinn- und Verlustrechnung">
+        <div class="finance-guv-column">
+          <h3 class="finance-guv-title">Einnahmen</h3>
+          <table class="finance-guv-table"><tbody>
+            <tr><td>Teilnahmebeiträge (bezahlt)</td><td class="finance-guv-amount">${money(result.summary.paidFeesCents / 100)}</td></tr>
+            <tr><td>Manuelle Einnahmen</td><td class="finance-guv-amount">${money(result.summary.manualIncomeCents / 100)}</td></tr>
+            <tr class="finance-guv-total"><td>Gesamt-Einnahmen</td><td class="finance-guv-amount">${money(incomeTotalCents / 100)}</td></tr>
+          </tbody></table>
+        </div>
+        <div class="finance-guv-column">
+          <h3 class="finance-guv-title">Ausgaben</h3>
+          <table class="finance-guv-table"><tbody>
+            <tr><td>Manuelle Ausgaben</td><td class="finance-guv-amount">${money(expenseTotalCents / 100)}</td></tr>
+            <tr class="finance-guv-total"><td>Gesamt-Ausgaben</td><td class="finance-guv-amount">${money(expenseTotalCents / 100)}</td></tr>
+          </tbody></table>
+        </div>
+        <div class="finance-guv-column finance-guv-result${balanceNegative ? " negative" : ""}">
+          <h3 class="finance-guv-title">Ergebnis</h3>
+          <table class="finance-guv-table"><tbody>
+            <tr><td>Saldo</td><td class="finance-guv-amount">${money(result.summary.balanceCents / 100)}</td></tr>
+            <tr class="finance-guv-total"><td>Verbleibend</td><td class="finance-guv-amount">${money(result.summary.balanceCents / 100)}</td></tr>
+          </tbody></table>
+          <div class="finance-guv-note">${balanceNegative ? "Ausgaben übersteigen die Einnahmen." : "Das Camp arbeitet ausgeglichen oder mit Überschuss."}</div>
+        </div>
+      </section>
+      <div class="finance-metric-group" aria-label="Zahlungsstatus">
+        <article class="card"><div class="muted">Bezahlt</div><div class="metric">${money(paidTotalCents / 100)}</div>
+          <div class="muted">${paidCount} von ${paymentRows.length} Teilnehmenden</div></article>
+        <article class="card finance-outstanding-card"><div class="muted">Offen</div><div class="metric">${money(openTotalCents / 100)}</div>
+          <div class="muted">${openCount} offene Beiträge</div></article>
+        <article class="card"><div class="muted">Gesamtebeiträge</div><div class="metric">${money(totalFeeCents / 100)}</div>
+          <div class="muted">Teilnahmebeiträge aller Angemeldeten</div></article>
       </div>
-      <details class="panel"><summary class="muted" style="cursor:pointer;font-size:.85rem">Detailübersicht</summary>
-      <div class="grid" style="margin-top:.8rem" aria-label="Finanz-Detailübersicht">
-        <article class="card"><div class="muted">Teilnahmebeiträge (bezahlt)</div><div class="metric">${money(result.summary.paidFeesCents / 100)}</div></article>
-        <article class="card"><div class="muted">Manuelle Einnahmen</div><div class="metric">${money(result.summary.manualIncomeCents / 100)}</div></article>
-      </div>
-      </details>
-      ${result.openRegistrations?.length ? `<section class="toolbar"><h3>Offene Beiträge (${result.openRegistrations.length})</h3></section>
-      <div class="panel"><div class="table-wrap"><table><thead><tr><th>Name</th><th>Anmeldedatum</th><th>Beitrag</th><th>Aktion</th></tr></thead><tbody>
-        ${result.openRegistrations.map((row) => `<tr>
-          <td>${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</td>
-          <td>${date(String(row.registeredAt).slice(0, 10))}</td>
-          <td>${money(row.feeCents / 100)}</td>
-          <td><button class="button primary mark-paid" data-id="${row.id}">Als bezahlt markieren</button></td>
-        </tr>`).join("")}</tbody></table></div></div>` : ""}
       <details id="finance-form-details" class="panel form-card">
         <summary class="button" style="cursor:pointer;list-style:none">+ Neue Buchung</summary>
         <form id="finance-form">
@@ -3577,6 +3627,28 @@ async function renderCampFinances(campId) {
             <button class="button danger delete-finance-entry" data-id="${entry.id}">Löschen</button></div>`}</td>
         </tr>`;
         }).join("")}</tbody></table></div>` : `<div class="panel empty">Noch keine Buchungen für dieses Camp.</div>`}
+      <section class="toolbar"><h3>Zahlungen der Teilnehmenden</h3>
+        <span class="muted">${paymentRows.length} Teilnehmende · ${paidCount} bezahlt · ${openCount} offen</span></section>
+      ${paymentRows.length ? `<div class="table-wrap"><table class="finance-payment-table"><thead><tr>
+        ${paymentSortableHeader("name", "Name")}
+        ${paymentSortableHeader("fee", "Beitrag")}
+        ${paymentSortableHeader("status", "Status")}
+        ${paymentSortableHeader("paidAt", "Bezahlt am")}
+        <th>Aktionen</th></tr></thead><tbody>
+        ${paymentRows.map((row) => `<tr class="${row.paymentStatus === "paid" ? "finance-entry-income" : ""}">
+          <td><strong>${escapeHtml(row.lastName)}, ${escapeHtml(row.firstName)}</strong></td>
+          <td>${money(row.feeCents / 100)}</td>
+          <td>${row.paymentStatus === "paid"
+            ? `<span class="pill">Bezahlt</span>`
+            : `<span class="pill waitlist-pill">Offen</span>`}</td>
+          <td>${row.paymentStatus === "paid" && row.paidAt ? dateTime(row.paidAt) : "–"}</td>
+          <td><div class="actions">
+            ${row.paymentStatus === "open"
+              ? `<button class="button primary mark-paid" data-id="${row.id}">Als bezahlt markieren</button>
+                 <button class="button payment-reminder" data-id="${row.id}">E-Mail-Erinnerung</button>`
+              : `<button class="button danger revoke-payment" data-id="${row.id}">Bezahlung stornieren</button>`}
+          </div></td>
+        </tr>`).join("")}</tbody></table></div>` : `<div class="panel empty">Keine aktiven Anmeldungen für dieses Camp.</div>`}
     </section>`;
   wireCampMenu(campId, "finances");
   document.querySelectorAll(".finance-sort").forEach((button) => button.addEventListener("click", () => {
@@ -3594,6 +3666,16 @@ async function renderCampFinances(campId) {
     if (details) details.open = true;
     details?.scrollIntoView({ behavior: "smooth", block: "start" });
   });
+  document.querySelectorAll(".payment-sort").forEach((button) => button.addEventListener("click", () => {
+    const column = button.dataset.column;
+    if (paymentSort.column === column) {
+      paymentSort = { column, direction: paymentSort.direction === "asc" ? "desc" : "asc" };
+    } else {
+      paymentSort = { column, direction: "asc" };
+    }
+    persistPaymentSort();
+    renderCampFinances(campId);
+  }));
   document.querySelectorAll(".mark-paid").forEach((button) => button.addEventListener("click", async () => {
     try {
       await api(`/api/registrations/${button.dataset.id}/payment`, {
@@ -3601,6 +3683,30 @@ async function renderCampFinances(campId) {
       });
       showNotice("Zahlung als bezahlt gespeichert.");
       await renderCampFinances(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  document.querySelectorAll(".revoke-payment").forEach((button) => button.addEventListener("click", async () => {
+    if (!await confirmDialog("Diese Bezahlung wirklich stornieren? Der Beitrag wird wieder als offen geführt.")) return;
+    try {
+      await api(`/api/registrations/${button.dataset.id}/payment`, {
+        method: "PATCH", body: JSON.stringify({ paid: false })
+      });
+      showNotice("Bezahlung storniert.");
+      await renderCampFinances(campId);
+    } catch (error) { showNotice(error.message, true); }
+  }));
+  document.querySelectorAll(".payment-reminder").forEach((button) => button.addEventListener("click", async () => {
+    const note = await promptDialog(
+      "Optionale persönliche Nachricht für die Erinnerung:",
+      "",
+      { inputLabel: "Nachricht (optional)", confirmLabel: "Erinnerung senden" }
+    );
+    if (note === null) return;
+    try {
+      await api(`/api/registrations/${button.dataset.id}/payment-reminder`, {
+        method: "POST", body: JSON.stringify({ note: note.trim() })
+      });
+      showNotice("E-Mail-Erinnerung in die Warteschlange gestellt.");
     } catch (error) { showNotice(error.message, true); }
   }));
   document.querySelector("#finance-form").addEventListener("submit", async (event) => {

@@ -3638,26 +3638,33 @@ export function createApplication(options: AppOptions): express.Express {
       COALESCE(SUM(CASE WHEN status = 'registered' AND payment_status = 'open' THEN fee_cents ELSE 0 END), 0) AS outstandingCents
       FROM registrations WHERE camp_id = ?`)
       .get(campId) as { paidFeesCents: number; outstandingCents: number };
-    const openRegistrations = db.prepare(`SELECT r.id, r.fee_cents AS feeCents, r.registered_at AS registeredAt,
+    const paymentRows = db.prepare(`SELECT r.id, r.fee_cents AS feeCents, r.payment_status AS paymentStatus,
+      r.paid_at AS paidAt, r.registered_at AS registeredAt,
       p.first_name AS firstName, p.last_name AS lastName
       FROM registrations r JOIN participants p ON p.id = r.participant_id
-      WHERE r.camp_id = ? AND r.status = 'registered' AND r.payment_status = 'open'
+      WHERE r.camp_id = ? AND r.status = 'registered'
       ORDER BY p.last_name, p.first_name`).all(campId) as {
-      id: string; feeCents: number; registeredAt: string; firstName: string; lastName: string;
+      id: string; feeCents: number; paymentStatus: string; paidAt: string | null;
+      registeredAt: string; firstName: string; lastName: string;
     }[];
-    const paidFeeEntries = db.prepare(`SELECT r.id, r.fee_cents AS amountCents, r.registered_at AS date,
-      r.payment_status AS paymentStatus, p.first_name AS firstName, p.last_name AS lastName,
-      'Teilnahmebeitrag' AS category, 'Teilnahmebeitrag: ' || p.last_name || ', ' || p.first_name AS description
-      FROM registrations r JOIN participants p ON p.id = r.participant_id
-      WHERE r.camp_id = ? AND r.status = 'registered' AND r.payment_status = 'paid'
-      ORDER BY r.registered_at DESC`).all(campId) as {
-      id: string; amountCents: number; date: string; paymentStatus: string;
-      firstName: string; lastName: string; category: string; description: string;
-    }[];
+    const openRegistrations = paymentRows.filter((row) => row.paymentStatus === "open");
+    const paidFeeEntries = paymentRows
+      .filter((row) => row.paymentStatus === "paid")
+      .map((row) => ({
+        id: row.id,
+        amountCents: row.feeCents,
+        date: row.paidAt ?? row.registeredAt,
+        paymentStatus: row.paymentStatus,
+        firstName: row.firstName,
+        lastName: row.lastName,
+        category: "Teilnahmebeitrag",
+        description: `Teilnahmebeitrag: ${row.lastName}, ${row.firstName}`
+      }));
     const actualIncomeCents = registrations.paidFeesCents + manual.incomeCents;
     response.json({
       entries,
       paidFeeEntries,
+      paymentRows,
       openRegistrations,
       summary: {
         paidFeesCents: registrations.paidFeesCents,
@@ -5589,6 +5596,96 @@ export function createApplication(options: AppOptions): express.Express {
     response.json({ id: registrationId, paymentStatus: parsed.data.paid ? "paid" : "open", paidAt, confirmationSent: paymentMailSent });
   });
 
+  app.post("/api/registrations/:id/payment-reminder", requireAuth, requireCsrf, asyncRoute(async (request, response) => {
+    const registrationId = routeId(request, "id");
+    const parsed = z.object({ note: z.string().trim().max(500).optional() }).safeParse(request.body ?? {});
+    if (!parsed.success) {
+      response.status(400).json({ error: "Bitte eine gültige Nachricht übermitteln." });
+      return;
+    }
+    const registration = db.prepare(`SELECT r.id, r.camp_id AS campId,
+      COALESCE(NULLIF(trim(rr.guardian_name), ''), p.first_name) AS guardianName,
+      COALESCE(NULLIF(trim(rr.guardian_email), ''), p.email) AS guardianEmail,
+      p.first_name AS childFirstName, p.last_name AS childLastName,
+      r.fee_cents AS feeCents, c.title AS campTitle, c.location AS campLocation,
+      c.starts_on AS campStartsOn, c.ends_on AS campEndsOn,
+      c.bank_transfer_enabled, c.payment_recipient, c.payment_iban, c.payment_bic,
+      c.payment_reference, c.payment_link_label, c.payment_link_url, c.cash_payment
+      FROM registrations r JOIN participants p ON p.id = r.participant_id
+      JOIN camps c ON c.id = r.camp_id
+      LEFT JOIN registration_requests rr ON rr.registration_id = r.id AND rr.status = 'approved'
+      WHERE r.id = ? AND r.status = 'registered' AND r.payment_status = 'open'`)
+      .get(registrationId) as {
+        id: string; campId: string; guardianName: string; guardianEmail: string;
+        childFirstName: string; childLastName: string; feeCents: number;
+        campTitle: string; campLocation: string; campStartsOn: string; campEndsOn: string;
+        bank_transfer_enabled: number; payment_recipient: string; payment_iban: string;
+        payment_bic: string; payment_reference: string; payment_link_label: string;
+        payment_link_url: string; cash_payment: number;
+      } | undefined;
+    if (!registration) {
+      response.status(404).json({ error: "Offene Anmeldung mit Zahlbarkeit nicht gefunden." });
+      return;
+    }
+    if (!registration.guardianEmail) {
+      response.status(409).json({ error: "Für diese Anmeldung ist keine E-Mail-Adresse hinterlegt." });
+      return;
+    }
+    if (!registrationMailer) {
+      response.status(503).json({ error: "Der E-Mail-Versand ist nicht konfiguriert." });
+      return;
+    }
+    const paymentDetails: string[] = [];
+    if (registration.bank_transfer_enabled) {
+      const transfer = ["Überweisung an: " + registration.payment_recipient];
+      if (registration.payment_iban) transfer.push(`IBAN: ${registration.payment_iban}`);
+      if (registration.payment_bic) transfer.push(`BIC: ${registration.payment_bic}`);
+      if (registration.payment_reference) transfer.push(`Verwendungszweck: ${registration.payment_reference}`);
+      paymentDetails.push(transfer.join("\n"));
+      if (registration.payment_link_url) {
+        paymentDetails.push(`${registration.payment_link_label || "Online-Zahlung"}: ${registration.payment_link_url}`);
+      }
+    }
+    if (registration.cash_payment) paymentDetails.push("Barzahlung ist vor Ort möglich.");
+    if (!paymentDetails.length) paymentDetails.push("Die Zahlungsdetails folgen separately.");
+    const body = [
+      `Hallo ${registration.guardianName},`,
+      "",
+      `eine freundliche Erinnerung: der Teilnahmebeitrag für ${registration.childFirstName} ${registration.childLastName} ist für das Camp noch offen.`,
+      "",
+      `Camp: ${registration.campTitle}`,
+      `Ort: ${registration.campLocation}`,
+      `Zeitraum: ${formatGermanDate(registration.campStartsOn)} bis ${formatGermanDate(registration.campEndsOn)}`,
+      `Offener Teilnahmebeitrag: ${formatFeeCents(registration.feeCents)}`,
+      "",
+      "Zahlungsmöglichkeiten:",
+      paymentDetails.join("\n\n"),
+      parsed.data.note ? `\nPersönliche Nachricht des Camp-Teams:\n${parsed.data.note}` : "",
+      "",
+      "Bitte überweise den Beitrag zeitnah, damit wir die Planung abschließen können. Bei Fragen melde dich gern beim Camp-Team.",
+      "",
+      "Dein Camp-Team"
+    ].filter(Boolean).join("\n");
+    const subject = `Erinnerung: offener Teilnahmebeitrag für ${registration.campTitle}`;
+    enqueueEmail(db, {
+      kind: "registration-payment-reminder",
+      recipient: registration.guardianEmail,
+      subject,
+      body,
+      html: newsletterHtml([
+        `<p>Hallo ${escapeEmailHtml(registration.guardianName)},</p>`,
+        `<p>eine freundliche Erinnerung: der Teilnahmebeitrag für ${escapeEmailHtml(registration.childFirstName)} ${escapeEmailHtml(registration.childLastName)} ist für das Camp noch offen.</p>`,
+        `<p>Camp: ${escapeEmailHtml(registration.campTitle)}<br>Ort: ${escapeEmailHtml(registration.campLocation)}<br>Zeitraum: ${escapeEmailHtml(formatGermanDate(registration.campStartsOn))} bis ${escapeEmailHtml(formatGermanDate(registration.campEndsOn))}<br>Offener Teilnahmebeitrag: ${escapeEmailHtml(formatFeeCents(registration.feeCents))}</p>`,
+        `<p>Zahlungsmöglichkeiten:<br>${escapeEmailHtml(paymentDetails.join("\n\n")).replace(/\n/g, "<br>")}</p>`,
+        parsed.data.note ? `<p>Persönliche Nachricht des Camp-Teams:<br>${escapeEmailHtml(parsed.data.note)}</p>` : ""
+      ].join(""), "", new Map(), false),
+    });
+    db.prepare(`INSERT INTO participant_logs (id, participant_id, event, detail, occurred_at)
+      VALUES (?, (SELECT participant_id FROM registrations WHERE id = ?), 'payment_reminder', ?, ?)`)
+      .run(randomUUID(), registrationId, "Zahlungserinnerung per E-Mail in Warteschlange", new Date().toISOString());
+    response.status(202).json({ id: registrationId, reminderQueued: true });
+  }));
+
   app.post("/api/registrations/:id/cancel", requireAuth, requireCsrf, (request, response) => {
     const registrationId = routeId(request, "id");
     const registration = db.prepare(`SELECT r.participant_id AS participantId, c.title AS campTitle
@@ -6386,6 +6483,10 @@ function escapeEmailHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
   })[character]!);
+}
+
+function formatFeeCents(cents: number): string {
+  return new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(cents / 100);
 }
 
 function registrationEmailType(value: string | string[] | undefined): RegistrationEmailType | undefined {
