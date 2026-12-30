@@ -57,7 +57,7 @@ Die Anwendung läuft als einzelner Podman-Container; SQLite-Datenbank, Sitzungss
    test -f .env || cp .env.example .env
    ```
 
-3. `.env` mit einem Editor bearbeiten und `CAMPS_PUBLIC_URL=https://fussballcamp.wittenborg.qzz.io` setzen. Deine vorhandenen SMTP-Werte können dort bleiben. `.env` ist lokal und wird nicht in Git übernommen.
+3. `.env` mit einem Editor bearbeiten und `CAMPS_PUBLIC_URL=https://fussballcamp.wittcraft.de` setzen. Deine vorhandenen SMTP-Werte können dort bleiben. `.env` ist lokal und wird nicht in Git übernommen.
 4. Container bauen und starten:
 
    ```sh
@@ -100,14 +100,14 @@ Die Anwendung ist nach dem Start unter `http://<Podman-Host>:3000` erreichbar. D
 Da WordPress bereits über Cloudflare unter `cms.wittenborg.qzz.io` erreichbar ist, kann der vorhandene Tunnel und dieselbe DNS-Zone verwendet werden.
 
 1. Der Host-Port 3000 wird vom App-Container auf dem Podman-Host veröffentlicht. Dadurch muss der Cloudflare-Connector nicht im selben Podman-Netzwerk laufen.
-2. In `/home/thomas/fussballcamp/.env` muss `CAMPS_PUBLIC_URL=https://fussballcamp.wittenborg.qzz.io` gesetzt sein. Deine SMTP-Werte dürfen in dieser lokalen Datei verbleiben. Sie enthält Secrets und darf nicht in GitHub hochgeladen werden.
+2. In `/home/thomas/fussballcamp/.env` muss `CAMPS_PUBLIC_URL=https://fussballcamp.wittcraft.de` gesetzt sein. Deine SMTP-Werte dürfen in dieser lokalen Datei verbleiben. Sie enthält Secrets und darf nicht in GitHub hochgeladen werden.
 3. Im **bestehenden** Tunnel unter **Zero Trust → Networks → Tunnels** eine weitere **Public Hostname / veröffentlichte Anwendung** hinzufügen:
    - Subdomain: `fussballcamp`
-   - Domain: `wittenborg.qzz.io`
+   - Domain: `wittcraft.de`
    - Typ: `HTTP`
    - Ziel / Service: `http://192.168.100.116:3000` (Host-IP des Podman-Servers; bei geänderter IP anpassen)
-4. Die passende DNS-Route für `fussballcamp.wittenborg.qzz.io` im Cloudflare-Tunnel/DNS-Bereich anlegen lassen bzw. prüfen. Bei einer **Public Hostname**-Route erstellt Cloudflare den DNS-Eintrag üblicherweise mit; dieselbe DNS-Verwaltung wie beim WordPress-Host verwenden.
-5. Änderungen am Container übernehmen: `cd /home/thomas/fussballcamp && podman compose up -d --build`. Die Webseite ist danach über `https://fussballcamp.wittenborg.qzz.io` erreichbar. Cockpit bleibt außerhalb des Tunnels und sollte zusätzlich per Firewall/VPN geschützt werden.
+4. Die passende DNS-Route für `fussballcamp.wittcraft.de` im Cloudflare-Tunnel/DNS-Bereich anlegen lassen bzw. prüfen. Bei einer **Public Hostname**-Route erstellt Cloudflare den DNS-Eintrag üblicherweise mit; dieselbe DNS-Verwaltung wie beim WordPress-Host verwenden.
+5. Änderungen am Container übernehmen: `cd /home/thomas/fussballcamp && podman compose up -d --build`. Die Webseite ist danach über `https://fussballcamp.wittcraft.de` erreichbar. Cockpit bleibt außerhalb des Tunnels und sollte zusätzlich per Firewall/VPN geschützt werden.
 
 Der Cloudflare-Tunnel stellt HTTPS für Besucher bereit; der Connector erreicht die App über die LAN-Adresse des Podman-Hosts und den veröffentlichten Port 3000. `CAMPS_PUBLIC_URL` muss exakt der öffentlichen HTTPS-Adresse entsprechen; sie wird für Newsletter- und Bestätigungslinks sowie QR-Codes benötigt. Ohne diese Einstellung werden die betreffenden Funktionen absichtlich nicht auf einen ungeprüften Request-Host zurückfallen. **Cockpit auf Port 9090 niemals als Tunnelziel eintragen.**
 
